@@ -11,7 +11,12 @@ from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star, StarTools
 
-from .formatter import format_label, format_polymarket_events, format_quote_list
+from .formatter import (
+    format_label,
+    format_polymarket_events,
+    format_polymarket_forward_nodes,
+    format_quote_list,
+)
 from .llm_resolver import (
     LLMTargetResolver,
     PolymarketLLMHelper,
@@ -164,8 +169,13 @@ class FxMarketPlugin(Star):
         except (TypeError, ValueError):
             return 3
 
-    def _get_polymarket_render_image(self) -> bool:
-        return bool(self.config.get("polymarket_render_image", True))
+    def _get_polymarket_output_mode(self) -> str:
+        mode = str(self.config.get("polymarket_output_mode") or "").strip().lower()
+        if mode in ("image", "text_forward", "text"):
+            return mode
+        if self.config.get("polymarket_render_image") is False:
+            return "text_forward"
+        return "image"
 
     def _get_polymarket_llm_helper(self) -> PolymarketLLMHelper | None:
         provider_id = str(self.config.get("llm_provider_id") or "").strip()
@@ -199,7 +209,8 @@ class FxMarketPlugin(Star):
                     yield event.plain_result(error_msg)
                     return
 
-                if self._get_polymarket_render_image():
+                mode = self._get_polymarket_output_mode()
+                if mode == "image":
                     try:
                         if self._poly_font_paths is None or not self._poly_font_paths[0]:
                             self._poly_font_paths = await ensure_cjk_font(
@@ -231,6 +242,39 @@ class FxMarketPlugin(Star):
                     except Exception as exc:
                         logger.warning(
                             f"[fx] polymarket card render/send failed, fallback to text: {exc}"
+                        )
+                elif mode == "text_forward":
+                    try:
+                        blocks = format_polymarket_forward_nodes(
+                            events,
+                            query=poly_args,
+                            translated=translated,
+                        )
+                        uin = str(
+                            (event.get_self_id() if hasattr(event, "get_self_id") else None)
+                            or event.get_sender_id()
+                            or "10000"
+                        )
+                        nodes = [
+                            Comp.Node(
+                                uin=uin,
+                                name="Polymarket 预测市场",
+                                content=[Comp.Plain(block)],
+                            )
+                            for block in blocks
+                        ]
+                        components = (
+                            [Comp.Nodes(nodes=nodes)] if hasattr(Comp, "Nodes") else nodes
+                        )
+                        forward_chain = event.chain_result(components)
+                        if hasattr(event, "send"):
+                            await event.send(forward_chain)
+                        else:
+                            yield forward_chain
+                        return
+                    except Exception as exc:
+                        logger.warning(
+                            f"[fx] polymarket forward send failed, fallback to text: {exc}"
                         )
 
                 yield event.plain_result(

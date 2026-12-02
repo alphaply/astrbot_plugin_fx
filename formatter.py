@@ -299,3 +299,33 @@ def format_polymarket_events(
     if not translated:
         lines.append("💡 配置 LLM Provider 可自动中译英检索并翻译盘口")
     return "\n".join(lines)
+
+
+def format_polymarket_forward_nodes(
+    events: list[PolymarketEvent],
+    query: str = "",
+    translated: bool = True,
+) -> list[str]:
+    """Build per-node text blocks for sending Polymarket results as forward chat history."""
+    header_lines = ["🔮 Polymarket 预测市场汇总"]
+    if query.strip():
+        header_lines.append(f"检索词：{query.strip()}")
+    header_lines.append(f"共 {len(events)} 个相关盘口 · 📡 来源: Polymarket")
+    if not translated:
+        header_lines.append("💡 配置 LLM Provider 可自动中译英检索并翻译盘口")
+
+    blocks = ["\n".join(header_lines)]
+    for ev in events:
+        display_title = ev.translated_title or ev.title
+        status_text = "已结算" if ev.closed else "进行中"
+        ev_lines = [f"📌 {display_title}"]
+        for o in ev.outcomes:
+            bar = _format_prob_bar(o.probability)
+            ev_lines.append(f"• {o.label}  {bar} {o.probability:.1f}%")
+        vol_str = format_volume(ev.volume)
+        if vol_str:
+            ev_lines.append(f"成交量 {vol_str} · {status_text}")
+        else:
+            ev_lines.append(status_text)
+        blocks.append("\n".join(ev_lines))
+    return blocks

@@ -103,11 +103,17 @@
     "default": 3,
     "hint": "单次查询最多展示的相关预测盘口数量（1~10）"
   },
-  "polymarket_render_image": {
-    "description": "Polymarket 结果以概率卡片图片发送",
-    "type": "bool",
-    "default": true,
-    "hint": "开启后由插件本地直接绘制概率进度条卡片图片发送（不依赖外部 t2i 服务），失败时自动降级为文字"
+  "polymarket_output_mode": {
+    "description": "Polymarket 结果展示方式",
+    "type": "string",
+    "options": ["image", "text_forward", "text"],
+    "labels": [
+      "概率卡片图片（发图失败自动降级文字）",
+      "文字汇总图表（合并转发聊天记录）",
+      "文字汇总图表（普通文本直发）"
+    ],
+    "default": "image",
+    "hint": "可切换图片卡片或纯文本汇总图表；选「合并转发聊天记录」时会将每个盘口按节点折叠为聊天记录发送（不支持合并转发的平台自动降级为普通文本）"
   },
   "polymarket_proxy": {
     "description": "Polymarket 专用代理地址（可选）",
