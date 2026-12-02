@@ -237,34 +237,34 @@ def render_polymarket_card_image(
         raise RuntimeError("No CJK font available for card rendering")
     bold_path = bold_font_path or font_path
 
-    font_header = _load_font(bold_path, 24)
-    font_query = _load_font(font_path, 14)
-    font_title = _load_font(bold_path, 19)
-    font_subtitle = _load_font(font_path, 13)
-    font_badge = _load_font(bold_path, 12)
-    font_label = _load_font(font_path, 15)
-    font_pct = _load_font(bold_path, 16)
-    font_footer = _load_font(font_path, 13)
+    font_header = _load_font(bold_path, 21)
+    font_query = _load_font(font_path, 12)
+    font_title = _load_font(bold_path, 16)
+    font_subtitle = _load_font(font_path, 11)
+    font_badge = _load_font(bold_path, 11)
+    font_label = _load_font(font_path, 13)
+    font_pct = _load_font(bold_path, 14)
+    font_footer = _load_font(font_path, 11)
 
-    width = 720
-    pad_x = 26
-    pad_y = 24
+    width = 580
+    pad_x = 20
+    pad_y = 18
     inner_w = width - pad_x * 2
-    card_pad_x = 20
-    card_pad_y = 18
+    card_pad_x = 16
+    card_pad_y = 14
     card_inner_w = inner_w - card_pad_x * 2
 
     scratch_img = Image.new("RGB", (width, 100), "#0b1120")
     scratch_draw = ImageDraw.Draw(scratch_img)
 
-    title_line_h = _text_size(scratch_draw, "测试Ag", font_title)[1] + 6
-    subtitle_line_h = _text_size(scratch_draw, "TestAg", font_subtitle)[1] + 4
-    label_line_h = _text_size(scratch_draw, "测试Ag", font_label)[1] + 4
-    bar_h = 10
+    title_line_h = _text_size(scratch_draw, "测试Ag", font_title)[1] + 5
+    subtitle_line_h = _text_size(scratch_draw, "TestAg", font_subtitle)[1] + 3
+    label_line_h = _text_size(scratch_draw, "测试Ag", font_label)[1] + 3
+    bar_h = 8
 
     # Layout calculation pass
-    header_h = 46
-    y = pad_y + header_h + 16
+    header_h = 38
+    y = pad_y + header_h + 12
 
     card_layouts: list[dict[str, Any]] = []
     for ev in events:
@@ -272,11 +272,11 @@ def render_polymarket_card_image(
         vol_str = format_volume(ev.volume)
         vol_text = f"成交量 {vol_str}" if vol_str else ""
 
-        badges_w = _text_size(scratch_draw, status_text, font_badge)[0] + 24
+        badges_w = _text_size(scratch_draw, status_text, font_badge)[0] + 22
         if vol_text:
-            badges_w += _text_size(scratch_draw, vol_text, font_badge)[0] + 32
+            badges_w += _text_size(scratch_draw, vol_text, font_badge)[0] + 28
 
-        title_max_w = max(220, card_inner_w - badges_w - 14)
+        title_max_w = max(180, card_inner_w - badges_w - 12)
         primary_title = ev.translated_title or ev.title
         title_lines = _wrap_text(scratch_draw, primary_title, font_title, title_max_w)
 
@@ -296,11 +296,11 @@ def render_polymarket_card_image(
                 scratch_draw,
                 outcome.label,
                 font_label,
-                max(180, card_inner_w - pct_w - 16),
+                max(150, card_inner_w - pct_w - 12),
             )
-            block_h = len(label_lines) * label_line_h + 6 + bar_h
+            block_h = len(label_lines) * label_line_h + 5 + bar_h
             if idx > 0:
-                outcomes_h += 12
+                outcomes_h += 9
             outcomes_h += block_h
             outcomes_layout.append(
                 {
@@ -311,13 +311,13 @@ def render_polymarket_card_image(
                 }
             )
 
-        title_block_h = max(28, len(title_lines) * title_line_h)
-        subtitle_block_h = (len(subtitle_lines) * subtitle_line_h + 4) if subtitle_lines else 0
+        title_block_h = max(24, len(title_lines) * title_line_h)
+        subtitle_block_h = (len(subtitle_lines) * subtitle_line_h + 3) if subtitle_lines else 0
         card_h = (
             card_pad_y
             + title_block_h
             + subtitle_block_h
-            + 14
+            + 10
             + outcomes_h
             + card_pad_y
         )
@@ -335,10 +335,10 @@ def render_polymarket_card_image(
                 "outcomes": outcomes_layout,
             }
         )
-        y += card_h + 14
+        y += card_h + 10
 
-    footer_h = 26 + (22 if not translated else 0)
-    total_h = y + footer_h + pad_y - 6
+    footer_h = 22 + (18 if not translated else 0)
+    total_h = y + footer_h + pad_y - 4
 
     # Render pass
     img = Image.new("RGB", (width, total_h), "#0b1120")
@@ -427,12 +427,12 @@ def render_polymarket_card_image(
             draw.text((text_x, cur_y), s_line, font=font_subtitle, fill="#64748b")
             cur_y += subtitle_line_h
 
-        cur_y = c_top + card_pad_y + card["title_block_h"] + card["subtitle_block_h"] + 14
+        cur_y = c_top + card_pad_y + card["title_block_h"] + card["subtitle_block_h"] + 10
 
         # Outcomes & probability bars
         for idx, o_layout in enumerate(card["outcomes"]):
             if idx > 0:
-                cur_y += 12
+                cur_y += 9
             pct = o_layout["pct"]
             pct_str = o_layout["pct_str"]
             color = _bar_color(pct)
@@ -449,19 +449,19 @@ def render_polymarket_card_image(
                 draw.text((text_x, cur_y), l_line, font=font_label, fill="#cbd5e1")
                 cur_y += label_line_h
 
-            bar_top = cur_y + 4
+            bar_top = cur_y + 3
             bar_left = text_x
             bar_right = width - pad_x - card_pad_x
             draw.rounded_rectangle(
                 (bar_left, bar_top, bar_right, bar_top + bar_h),
-                radius=5,
+                radius=4,
                 fill="#1e293b",
             )
             if pct > 0:
-                fill_w = max(10, int(round((bar_right - bar_left) * (pct / 100.0))))
+                fill_w = max(8, int(round((bar_right - bar_left) * (pct / 100.0))))
                 draw.rounded_rectangle(
                     (bar_left, bar_top, min(bar_right, bar_left + fill_w), bar_top + bar_h),
-                    radius=5,
+                    radius=4,
                     fill=color,
                 )
             cur_y = bar_top + bar_h
@@ -474,12 +474,12 @@ def render_polymarket_card_image(
     draw.text((width - pad_x - rn_w, footer_y), right_note, font=font_footer, fill="#64748b")
     if not translated:
         draw.text(
-            (pad_x, footer_y + 22),
+            (pad_x, footer_y + 18),
             "提示：配置 LLM Provider 后可自动中译英检索并翻译盘口",
             font=font_footer,
             fill="#94a3b8",
         )
 
     buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=90, optimize=True)
+    img.save(buf, format="JPEG", quality=78, optimize=True, subsampling=2)
     return buf.getvalue()

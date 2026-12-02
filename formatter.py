@@ -248,6 +248,13 @@ def format_volume(volume: float) -> str:
     return ""
 
 
+def _format_prob_bar(probability: float, width: int = 10) -> str:
+    """Render a compact Unicode progress bar for a percentage in [0, 100]."""
+    pct = max(0.0, min(100.0, probability))
+    filled = round((pct / 100.0) * width)
+    return "█" * filled + "░" * (width - filled)
+
+
 def format_polymarket_events(
     events: list[PolymarketEvent],
     output_format: str = "plain",
@@ -258,10 +265,11 @@ def format_polymarket_events(
         rows = ["### 🔮 Polymarket 预测市场", ""]
         for ev in events:
             display_title = _escape_md_cell(ev.translated_title or ev.title)
-            status = " [已结算]" if ev.closed else ""
-            rows.append(f"**{display_title}{status}**")
+            status = "已结算" if ev.closed else "进行中"
+            rows.append(f"**{display_title}** [{status}]")
             for o in ev.outcomes:
-                rows.append(f"- {_escape_md_cell(o.label)}: **{o.probability:.1f}%**")
+                bar = _format_prob_bar(o.probability)
+                rows.append(f"- {_escape_md_cell(o.label)}: `{bar}` **{o.probability:.1f}%**")
             vol_str = format_volume(ev.volume)
             if vol_str:
                 rows.append(f"- 成交量: {vol_str}")
@@ -276,13 +284,16 @@ def format_polymarket_events(
         if idx > 0:
             lines.append("")
         display_title = ev.translated_title or ev.title
-        status = " [已结算]" if ev.closed else ""
-        lines.append(f"📌 {display_title}{status}")
+        status_text = "已结算" if ev.closed else "进行中"
+        lines.append(f"📌 {display_title}")
         for o in ev.outcomes:
-            lines.append(f"• {o.label}  {o.probability:.1f}%")
+            bar = _format_prob_bar(o.probability)
+            lines.append(f"• {o.label}  {bar} {o.probability:.1f}%")
         vol_str = format_volume(ev.volume)
         if vol_str:
-            lines.append(f"成交量 {vol_str}")
+            lines.append(f"成交量 {vol_str} · {status_text}")
+        else:
+            lines.append(status_text)
     lines.append(_PLAIN_DIVIDER)
     lines.append("📡 来源: Polymarket")
     if not translated:

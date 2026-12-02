@@ -221,12 +221,16 @@ class FxMarketPlugin(Star):
                                 img_comp = Comp.Image.fromBase64(
                                     base64.b64encode(img_bytes).decode("ascii")
                                 )
-                            yield event.chain_result([img_comp])
+                            img_chain = event.chain_result([img_comp])
+                            if hasattr(event, "send"):
+                                await event.send(img_chain)
+                            else:
+                                yield img_chain
                             return
                         logger.warning("[fx] no CJK font available, fallback to text")
                     except Exception as exc:
                         logger.warning(
-                            f"[fx] polymarket local card render failed, fallback to text: {exc}"
+                            f"[fx] polymarket card render/send failed, fallback to text: {exc}"
                         )
 
                 yield event.plain_result(
