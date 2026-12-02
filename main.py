@@ -87,7 +87,8 @@ class FxMarketPlugin(Star):
             self.polymarket_http_client = self.http_client
             self._owns_poly_client = False
 
-        self.crypto_provider = CryptoProvider(self.http_client)
+        hedge_delay = min(1.5, max(0.5, timeout * 0.25))
+        self.crypto_provider = CryptoProvider(self.http_client, hedge_delay=hedge_delay)
         self.equity_provider = EquityProvider(self.http_client)
         self.router = MarketRouter(self.crypto_provider, self.equity_provider)
         self.polymarket_provider = PolymarketProvider(self.polymarket_http_client)
@@ -96,7 +97,12 @@ class FxMarketPlugin(Star):
     @staticmethod
     def _build_http_client(timeout: float, proxy: str | None) -> httpx.AsyncClient:
         client_kwargs: dict = {
-            "timeout": httpx.Timeout(timeout),
+            "timeout": httpx.Timeout(timeout, connect=min(timeout, 5.0)),
+            "limits": httpx.Limits(
+                max_connections=40,
+                max_keepalive_connections=10,
+                keepalive_expiry=15.0,
+            ),
             "follow_redirects": True,
             "headers": {
                 "User-Agent": (

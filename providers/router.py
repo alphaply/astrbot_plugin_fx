@@ -268,15 +268,35 @@ class MarketRouter:
     async def query_many_items(
         self,
         items: list[WatchlistItem],
+        retry_failed: bool = True,
     ) -> list[tuple[WatchlistItem, QuoteResult | None]]:
         results = await asyncio.gather(
             *(self.query_watchlist_item(item) for item in items),
             return_exceptions=True,
         )
         output: list[tuple[WatchlistItem, QuoteResult | None]] = []
-        for item, res in zip(items, results):
+        failed_indices: list[int] = []
+        for idx, (item, res) in enumerate(zip(items, results)):
             if isinstance(res, QuoteResult):
                 output.append((item, res))
             else:
                 output.append((item, None))
+                failed_indices.append(idx)
+
+        if retry_failed and failed_indices:
+            await asyncio.sleep(0.25)
+            sem = asyncio.Semaphore(3)
+
+            async def _retry_one(item: WatchlistItem) -> QuoteResult | None:
+                async with sem:
+                    return await self.query_watchlist_item(item)
+
+            retry_results = await asyncio.gather(
+                *(_retry_one(items[idx]) for idx in failed_indices),
+                return_exceptions=True,
+            )
+            for idx, res in zip(failed_indices, retry_results):
+                if isinstance(res, QuoteResult):
+                    output[idx] = (items[idx], res)
+
         return output
