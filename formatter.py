@@ -301,6 +301,14 @@ def format_polymarket_events(
     return "\n".join(lines)
 
 
+def _format_return_multiplier(probability: float) -> str:
+    """Return implied decimal payout multiplier string (e.g. '1.40x') for probability >= 0.5%."""
+    if probability < 0.5:
+        return ""
+    mult = 100.0 / probability
+    return f"{mult:.2f}x" if mult < 10 else f"{mult:.1f}x"
+
+
 def format_polymarket_forward_nodes(
     events: list[PolymarketEvent],
     query: str = "",
@@ -321,7 +329,11 @@ def format_polymarket_forward_nodes(
         ev_lines = [f"📌 {display_title}"]
         for o in ev.outcomes:
             bar = _format_prob_bar(o.probability)
-            ev_lines.append(f"• {o.label}  {bar} {o.probability:.1f}%")
+            ret_str = "" if ev.closed else _format_return_multiplier(o.probability)
+            if ret_str:
+                ev_lines.append(f"• {o.label}  {bar} {o.probability:.1f}%（回报 {ret_str}）")
+            else:
+                ev_lines.append(f"• {o.label}  {bar} {o.probability:.1f}%")
         vol_str = format_volume(ev.volume)
         if vol_str:
             ev_lines.append(f"成交量 {vol_str} · {status_text}")

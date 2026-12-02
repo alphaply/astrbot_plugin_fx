@@ -171,11 +171,85 @@ class FxMarketPlugin(Star):
 
     def _get_polymarket_output_mode(self) -> str:
         mode = str(self.config.get("polymarket_output_mode") or "").strip().lower()
-        if mode in ("image", "text_forward", "text"):
+        if mode in ("forward", "text_forward", "image", "text"):
             return mode
         if self.config.get("polymarket_render_image") is False:
             return "text_forward"
-        return "image"
+        return "forward"
+
+    async def _render_polymarket_image_comp(
+        self,
+        events: list[PolymarketEvent],
+        query: str,
+        translated: bool,
+    ):
+        try:
+            if self._poly_font_paths is None or not self._poly_font_paths[0]:
+                self._poly_font_paths = await ensure_cjk_font(
+                    self.data_dir,
+                    self.polymarket_http_client,
+                )
+            reg_font, bold_font = self._poly_font_paths
+            if not reg_font:
+                logger.warning("[fx] no CJK font available for polymarket card")
+                return None
+            img_bytes = render_polymarket_card_image(
+                events,
+                query=query,
+                translated=translated,
+                font_path=reg_font,
+                bold_font_path=bold_font,
+            )
+            if hasattr(Comp.Image, "fromBytes"):
+                return Comp.Image.fromBytes(img_bytes)
+            return Comp.Image.fromBase64(base64.b64encode(img_bytes).decode("ascii"))
+        except Exception as exc:
+            logger.warning(f"[fx] polymarket card render failed: {exc}")
+            return None
+
+    def _build_polymarket_forward_chain(
+        self,
+        event: AstrMessageEvent,
+        events: list[PolymarketEvent],
+        query: str,
+        translated: bool,
+        img_comp=None,
+    ):
+        blocks = format_polymarket_forward_nodes(
+            events,
+            query=query,
+            translated=translated,
+        )
+        uin = str(
+            (event.get_self_id() if hasattr(event, "get_self_id") else None)
+            or event.get_sender_id()
+            or "10000"
+        )
+        nodes = [
+            Comp.Node(
+                uin=uin,
+                name="Polymarket 预测市场",
+                content=[Comp.Plain(blocks[0])],
+            )
+        ]
+        if img_comp is not None:
+            nodes.append(
+                Comp.Node(
+                    uin=uin,
+                    name="Polymarket 概率图表",
+                    content=[img_comp],
+                )
+            )
+        for block in blocks[1:]:
+            nodes.append(
+                Comp.Node(
+                    uin=uin,
+                    name="Polymarket 预测市场",
+                    content=[Comp.Plain(block)],
+                )
+            )
+        components = [Comp.Nodes(nodes=nodes)] if hasattr(Comp, "Nodes") else nodes
+        return event.chain_result(components)
 
     def _get_polymarket_llm_helper(self) -> PolymarketLLMHelper | None:
         provider_id = str(self.config.get("llm_provider_id") or "").strip()
@@ -210,63 +284,56 @@ class FxMarketPlugin(Star):
                     return
 
                 mode = self._get_polymarket_output_mode()
-                if mode == "image":
+                if mode == "forward":
+                    img_comp = await self._render_polymarket_image_comp(
+                        events,
+                        query=poly_args,
+                        translated=translated,
+                    )
                     try:
-                        if self._poly_font_paths is None or not self._poly_font_paths[0]:
-                            self._poly_font_paths = await ensure_cjk_font(
-                                self.data_dir,
-                                self.polymarket_http_client,
-                            )
-                        reg_font, bold_font = self._poly_font_paths
-                        if reg_font:
-                            img_bytes = render_polymarket_card_image(
-                                events,
-                                query=poly_args,
-                                translated=translated,
-                                font_path=reg_font,
-                                bold_font_path=bold_font,
-                            )
-                            if hasattr(Comp.Image, "fromBytes"):
-                                img_comp = Comp.Image.fromBytes(img_bytes)
-                            else:
-                                img_comp = Comp.Image.fromBase64(
-                                    base64.b64encode(img_bytes).decode("ascii")
-                                )
-                            img_chain = event.chain_result([img_comp])
-                            if hasattr(event, "send"):
-                                await event.send(img_chain)
-                            else:
-                                yield img_chain
-                            return
-                        logger.warning("[fx] no CJK font available, fallback to text")
-                    except Exception as exc:
-                        logger.warning(
-                            f"[fx] polymarket card render/send failed, fallback to text: {exc}"
-                        )
-                elif mode == "text_forward":
-                    try:
-                        blocks = format_polymarket_forward_nodes(
+                        forward_chain = self._build_polymarket_forward_chain(
+                            event,
                             events,
                             query=poly_args,
                             translated=translated,
+                            img_comp=img_comp,
                         )
-                        uin = str(
-                            (event.get_self_id() if hasattr(event, "get_self_id") else None)
-                            or event.get_sender_id()
-                            or "10000"
+                        if hasattr(event, "send"):
+                            await event.send(forward_chain)
+                        else:
+                            yield forward_chain
+                        return
+                    except Exception as exc:
+                        logger.warning(
+                            f"[fx] polymarket forward send failed, trying fallback: {exc}"
                         )
-                        nodes = [
-                            Comp.Node(
-                                uin=uin,
-                                name="Polymarket 预测市场",
-                                content=[Comp.Plain(block)],
-                            )
-                            for block in blocks
-                        ]
-                        components = (
-                            [Comp.Nodes(nodes=nodes)] if hasattr(Comp, "Nodes") else nodes
+                        if img_comp is not None:
+                            try:
+                                text_forward_chain = self._build_polymarket_forward_chain(
+                                    event,
+                                    events,
+                                    query=poly_args,
+                                    translated=translated,
+                                    img_comp=None,
+                                )
+                                if hasattr(event, "send"):
+                                    await event.send(text_forward_chain)
+                                else:
+                                    yield text_forward_chain
+                                return
+                            except Exception as exc2:
+                                logger.warning(
+                                    f"[fx] polymarket text_forward fallback failed: {exc2}"
+                                )
+                elif mode == "text_forward":
+                    try:
+                        forward_chain = self._build_polymarket_forward_chain(
+                            event,
+                            events,
+                            query=poly_args,
+                            translated=translated,
+                            img_comp=None,
                         )
-                        forward_chain = event.chain_result(components)
                         if hasattr(event, "send"):
                             await event.send(forward_chain)
                         else:
@@ -276,6 +343,24 @@ class FxMarketPlugin(Star):
                         logger.warning(
                             f"[fx] polymarket forward send failed, fallback to text: {exc}"
                         )
+                elif mode == "image":
+                    img_comp = await self._render_polymarket_image_comp(
+                        events,
+                        query=poly_args,
+                        translated=translated,
+                    )
+                    if img_comp is not None:
+                        try:
+                            img_chain = event.chain_result([img_comp])
+                            if hasattr(event, "send"):
+                                await event.send(img_chain)
+                            else:
+                                yield img_chain
+                            return
+                        except Exception as exc:
+                            logger.warning(
+                                f"[fx] polymarket card send failed, fallback to text: {exc}"
+                            )
 
                 yield event.plain_result(
                     format_polymarket_events(
