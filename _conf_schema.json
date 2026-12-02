@@ -12,11 +12,11 @@
     "hint": "例如输入「fx 数字黄金」时，若机械接口未命中，交由大模型解析为标准标的（如 BTC）后查询行情"
   },
   "llm_provider_id": {
-    "description": "标的辅助查询 LLM Provider",
+    "description": "辅助查询与翻译 LLM Provider",
     "type": "string",
     "default": "",
     "_special": "select_provider",
-    "hint": "选择用于辅助识别模糊标的的大模型提供商；留空则不调用 LLM 辅助"
+    "hint": "选择用于模糊行情标的识别，以及 Polymarket 中文关键词提取与盘口翻译的大模型提供商；留空则使用机械/原文处理"
   },
   "default_watchlist": {
     "description": "新用户默认自选清单",
@@ -90,6 +90,30 @@
     "type": "string",
     "default": "",
     "hint": "如 http://127.0.0.1:7890；若服务器直连海外加密接口受限可配置"
+  },
+  "polymarket_keyword": {
+    "description": "Polymarket 触发关键词指令",
+    "type": "string",
+    "default": "poly",
+    "hint": "同时匹配直接输入（如 poly xxx）或斜杠前缀（如 /poly xxx），忽略大小写"
+  },
+  "polymarket_max_events": {
+    "description": "Polymarket 最多展示盘口数",
+    "type": "int",
+    "default": 3,
+    "hint": "单次查询最多展示的相关预测盘口数量（1~10）"
+  },
+  "polymarket_render_image": {
+    "description": "Polymarket 结果以概率卡片图片发送",
+    "type": "bool",
+    "default": true,
+    "hint": "开启后自动渲染概率进度条卡片图片发送，渲染失败时自动降级为纯文本/Markdown"
+  },
+  "polymarket_proxy": {
+    "description": "Polymarket 专用代理地址（可选）",
+    "type": "string",
+    "default": "",
+    "hint": "如 http://127.0.0.1:7890；留空时自动复用全局 proxy 配置"
   },
   "request_timeout": {
     "description": "行情请求超时时间（秒）",

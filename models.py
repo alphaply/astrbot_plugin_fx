@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 
@@ -71,3 +71,26 @@ class QuoteResult:
             contract_type=self.contract_type if self.market == "crypto" else "spot",
             quote_id=self.quote_id,
         )
+
+
+@dataclass
+class PolymarketOutcome:
+    """Single option/outcome within a Polymarket event."""
+
+    label: str
+    probability: float  # 0.0 ~ 100.0
+    closed: bool = False
+
+
+@dataclass
+class PolymarketEvent:
+    """Normalized Polymarket prediction market event."""
+
+    event_id: str
+    title: str
+    slug: str = ""
+    volume: float = 0.0
+    active: bool = True
+    closed: bool = False
+    outcomes: list[PolymarketOutcome] = field(default_factory=list)
+    translated_title: str = ""

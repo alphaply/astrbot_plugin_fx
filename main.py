@@ -9,10 +9,15 @@ from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star, StarTools
 
-from .formatter import format_label, format_quote_list
-from .llm_resolver import LLMTargetResolver
-from .models import QuoteResult, WatchlistItem
-from .providers import CryptoProvider, EquityProvider, MarketRouter
+from .formatter import format_label, format_polymarket_events, format_quote_list
+from .llm_resolver import (
+    LLMTargetResolver,
+    PolymarketLLMHelper,
+    extract_fallback_poly_queries,
+)
+from .models import PolymarketEvent, QuoteResult, WatchlistItem
+from .polymarket_card import render_polymarket_card_html
+from .providers import CryptoProvider, EquityProvider, MarketRouter, PolymarketProvider
 from .storage import WatchlistStorage
 
 _ADD_VERBS = {"添加", "加入", "新增", "add", "+"}
@@ -65,6 +70,23 @@ class FxMarketPlugin(Star):
 
         timeout = float(self.config.get("request_timeout") or 10)
         proxy = str(self.config.get("proxy") or "").strip() or None
+        poly_proxy = str(self.config.get("polymarket_proxy") or "").strip() or None
+
+        self.http_client = self._build_http_client(timeout, proxy)
+        if poly_proxy and poly_proxy != proxy:
+            self.polymarket_http_client = self._build_http_client(timeout, poly_proxy)
+            self._owns_poly_client = True
+        else:
+            self.polymarket_http_client = self.http_client
+            self._owns_poly_client = False
+
+        self.crypto_provider = CryptoProvider(self.http_client)
+        self.equity_provider = EquityProvider(self.http_client)
+        self.router = MarketRouter(self.crypto_provider, self.equity_provider)
+        self.polymarket_provider = PolymarketProvider(self.polymarket_http_client)
+
+    @staticmethod
+    def _build_http_client(timeout: float, proxy: str | None) -> httpx.AsyncClient:
         client_kwargs: dict = {
             "timeout": httpx.Timeout(timeout),
             "follow_redirects": True,
@@ -77,14 +99,12 @@ class FxMarketPlugin(Star):
         }
         if proxy:
             client_kwargs["proxy"] = proxy
-
-        self.http_client = httpx.AsyncClient(**client_kwargs)
-        self.crypto_provider = CryptoProvider(self.http_client)
-        self.equity_provider = EquityProvider(self.http_client)
-        self.router = MarketRouter(self.crypto_provider, self.equity_provider)
+        return httpx.AsyncClient(**client_kwargs)
 
     async def terminate(self) -> None:
         await self.http_client.aclose()
+        if self._owns_poly_client:
+            await self.polymarket_http_client.aclose()
 
     def _get_keyword(self) -> str:
         kw = str(self.config.get("command_keyword") or "fx").strip()
@@ -130,6 +150,26 @@ class FxMarketPlugin(Star):
             return None
         return LLMTargetResolver(self.context, provider_id)
 
+    def _get_polymarket_keyword(self) -> str:
+        kw = str(self.config.get("polymarket_keyword") or "poly").strip()
+        return kw.lstrip("/") or "poly"
+
+    def _get_polymarket_max_events(self) -> int:
+        try:
+            val = int(self.config.get("polymarket_max_events", 3))
+            return min(10, max(1, val))
+        except (TypeError, ValueError):
+            return 3
+
+    def _get_polymarket_render_image(self) -> bool:
+        return bool(self.config.get("polymarket_render_image", True))
+
+    def _get_polymarket_llm_helper(self) -> PolymarketLLMHelper | None:
+        provider_id = str(self.config.get("llm_provider_id") or "").strip()
+        if not provider_id:
+            return None
+        return PolymarketLLMHelper(self.context, provider_id)
+
     @filter.event_message_type(filter.EventMessageType.ALL)
     async def on_message(self, event: AstrMessageEvent):
         text = (event.message_str or "").strip()
@@ -137,6 +177,52 @@ class FxMarketPlugin(Star):
             return
 
         keyword = self._get_keyword()
+        poly_kw = self._get_polymarket_keyword()
+        if poly_kw.lower() != keyword.lower():
+            poly_pattern = rf"^/?{re.escape(poly_kw)}(?:\s+(.*))?$"
+            poly_match = re.match(poly_pattern, text, flags=re.IGNORECASE | re.DOTALL)
+            if poly_match:
+                event.stop_event()
+                poly_args = (poly_match.group(1) or "").strip()
+                if not poly_args:
+                    yield event.plain_result(
+                        f"用法：{poly_kw} <事件或关键词>\n"
+                        f"示例：{poly_kw} DeepSeek模型flash发布时间"
+                    )
+                    return
+
+                events, translated, error_msg = await self._fetch_polymarket(poly_args)
+                if error_msg:
+                    yield event.plain_result(error_msg)
+                    return
+
+                if self._get_polymarket_render_image():
+                    try:
+                        html_str = render_polymarket_card_html(
+                            events,
+                            query=poly_args,
+                            translated=translated,
+                        )
+                        img_url = await self.html_render(
+                            html_str,
+                            {},
+                            options={"type": "png", "full_page": True},
+                        )
+                        if img_url:
+                            yield event.image_result(img_url)
+                            return
+                    except Exception as exc:
+                        logger.warning(f"[fx] polymarket html_render failed, fallback to text: {exc}")
+
+                yield event.plain_result(
+                    format_polymarket_events(
+                        events,
+                        output_format=self._get_output_format(),
+                        translated=translated,
+                    )
+                )
+                return
+
         pattern = rf"^/?{re.escape(keyword)}(?:\s+(.*))?$"
         match = re.match(pattern, text, flags=re.IGNORECASE | re.DOTALL)
         if not match:
@@ -336,7 +422,50 @@ class FxMarketPlugin(Star):
             icon_style=self._get_icon_style(),
         )
 
+    async def _fetch_polymarket(
+        self,
+        raw_query: str,
+    ) -> tuple[list[PolymarketEvent], bool, str | None]:
+        cleaned = raw_query.strip()
+        max_events = self._get_polymarket_max_events()
+        llm_helper = self._get_polymarket_llm_helper()
+
+        if llm_helper is not None:
+            queries = await llm_helper.extract_search_queries(cleaned)
+        else:
+            queries = extract_fallback_poly_queries(cleaned)
+
+        try:
+            events = await self.polymarket_provider.search(
+                queries,
+                max_events=max(max_events * 2, 6),
+            )
+        except httpx.HTTPError as exc:
+            logger.warning(f"[fx] polymarket search failed for {cleaned}: {exc}")
+            return (
+                [],
+                False,
+                "Polymarket 请求失败，请检查网络或代理配置（proxy / polymarket_proxy）。",
+            )
+
+        if not events:
+            msg = f"未在 Polymarket 找到与「{cleaned}」相关的盘口。"
+            if llm_helper is None and re.search(r"[^\x00-\x7f]", cleaned):
+                msg += "\n💡 提示：在插件配置中设置 llm_provider_id 后可自动将中文转为英文检索并翻译结果。"
+            return [], False, msg
+
+        if llm_helper is not None:
+            curated, translated = await llm_helper.curate_and_translate(
+                cleaned,
+                events,
+                max_events=max_events,
+            )
+            return curated, translated, None
+
+        return events[:max_events], False, None
+
     def _build_help(self, kw: str) -> str:
+        poly_kw = self._get_polymarket_keyword()
         if self._get_output_format() != "plain":
             return (
                 f"### 📈 行情助手指令说明（前缀：`{kw}`）\n\n"
@@ -346,8 +475,9 @@ class FxMarketPlugin(Star):
                 f"| `{kw} <标的>` | 查询加密/A股/港股/美股/指数 | `{kw} btc` / `{kw} btc合约` / `{kw} 标普500` / `{kw} aapl` |\n"
                 f"| `{kw} 添加 <标的...>` | 批量加入自选（默认现货，无现货自动降级合约） | `{kw} 添加 BTC ETH` |\n"
                 f"| `{kw} 移除 <标的...>` | 批量移出自选 | `{kw} 移除 BTC` |\n"
+                f"| `{poly_kw} <事件>` | 检索 Polymarket 预测盘口并生成概率卡片 | `{poly_kw} DeepSeek模型flash发布时间` |\n"
                 f"| `{kw} 帮助` | 查看帮助说明（支持 `{kw} help`） | `{kw} 帮助` |\n\n"
-                f"> 💡 AI 辅助：机械接口未命中且已选 LLM Provider 时，支持「`{kw} 数字黄金`」「`{kw} 美股七巨头`」等模糊/合集识别"
+                f"> 💡 AI 辅助：配置 LLM Provider 后，支持「`{kw} 数字黄金`」「`{poly_kw} 美联储降息`」等模糊/中文检索与翻译"
             )
         return (
             f"📈 行情助手指令说明（当前前缀：{kw}）\n"
@@ -356,6 +486,7 @@ class FxMarketPlugin(Star):
             f"  示例：{kw} btc / {kw} btc合约 / {kw} 标普500 / {kw} 上证指数 / {kw} aapl\n"
             f"• {kw} 添加 <标的1> <标的2>... — 批量加入自选（默认现货，无现货自动降级合约）\n"
             f"• {kw} 移除 <标的1> <标的2>... — 批量移出自选\n"
+            f"• {poly_kw} <事件> — 检索 Polymarket 预测盘口并生成概率卡片（如 {poly_kw} DeepSeek模型flash发布时间）\n"
             f"• {kw} 帮助 — 查看本帮助说明（支持 {kw} help）\n"
-            f"• AI 辅助：机械接口未命中且已选 LLM Provider 时，支持「{kw} 数字黄金」「{kw} 美股七巨头」等模糊/合集识别"
+            f"• AI 辅助：配置 LLM Provider 后，支持「{kw} 数字黄金」「{poly_kw} 美联储降息」等模糊/中文检索与翻译"
         )

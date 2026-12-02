@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from .models import QuoteResult
+from .models import PolymarketEvent, QuoteResult
 
 _PLAIN_DIVIDER = "──────────────"
 
@@ -234,4 +234,57 @@ def format_quote_list(
     if notes:
         lines.append(_PLAIN_DIVIDER)
         lines.extend(notes)
+    return "\n".join(lines)
+
+
+def format_volume(volume: float) -> str:
+    """Format USD volume concisely (e.g. $6.8K, $1.2M)."""
+    if volume >= 1_000_000:
+        return f"${volume / 1_000_000:.1f}M"
+    if volume >= 1_000:
+        return f"${volume / 1_000:.1f}K"
+    if volume > 0:
+        return f"${volume:.0f}"
+    return ""
+
+
+def format_polymarket_events(
+    events: list[PolymarketEvent],
+    output_format: str = "plain",
+    translated: bool = True,
+) -> str:
+    """Format Polymarket prediction market events for plain text or markdown."""
+    if output_format in ("markdown_table", "markdown_list"):
+        rows = ["### 🔮 Polymarket 预测市场", ""]
+        for ev in events:
+            display_title = _escape_md_cell(ev.translated_title or ev.title)
+            status = " [已结算]" if ev.closed else ""
+            rows.append(f"**{display_title}{status}**")
+            for o in ev.outcomes:
+                rows.append(f"- {_escape_md_cell(o.label)}: **{o.probability:.1f}%**")
+            vol_str = format_volume(ev.volume)
+            if vol_str:
+                rows.append(f"- 成交量: {vol_str}")
+            rows.append("")
+        rows.append("> 📡 来源: Polymarket")
+        if not translated:
+            rows.append("> 💡 配置 LLM Provider 可自动中译英检索并翻译盘口")
+        return "\n".join(rows)
+
+    lines = ["🔮 Polymarket 预测市场", _PLAIN_DIVIDER]
+    for idx, ev in enumerate(events):
+        if idx > 0:
+            lines.append("")
+        display_title = ev.translated_title or ev.title
+        status = " [已结算]" if ev.closed else ""
+        lines.append(f"📌 {display_title}{status}")
+        for o in ev.outcomes:
+            lines.append(f"• {o.label}  {o.probability:.1f}%")
+        vol_str = format_volume(ev.volume)
+        if vol_str:
+            lines.append(f"成交量 {vol_str}")
+    lines.append(_PLAIN_DIVIDER)
+    lines.append("📡 来源: Polymarket")
+    if not translated:
+        lines.append("💡 配置 LLM Provider 可自动中译英检索并翻译盘口")
     return "\n".join(lines)
