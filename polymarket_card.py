@@ -92,12 +92,14 @@ def render_polymarket_card_html(
     margin: 0;
     padding: 0;
   }}
-  body {{
-    width: 640px;
+  html, body {{
+    width: 100%;
     background: #0b1120;
+  }}
+  body {{
     color: #e2e8f0;
     font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Segoe UI", sans-serif;
-    padding: 24px;
+    padding: 24px 28px;
   }}
   .header {{
     display: flex;
@@ -116,7 +118,7 @@ def render_polymarket_card_html(
   .header-query {{
     font-size: 13px;
     color: #94a3b8;
-    max-width: 280px;
+    max-width: 45%;
     text-align: right;
     word-break: break-word;
   }}
