@@ -177,6 +177,36 @@ class FxMarketPlugin(Star):
             return "text_forward"
         return "forward"
 
+    def _get_send_retry_count(self) -> int:
+        try:
+            val = int(self.config.get("send_retry_count", 2))
+            return min(5, max(0, val))
+        except (TypeError, ValueError):
+            return 2
+
+    async def _send_chain_with_retry(
+        self,
+        event: AstrMessageEvent,
+        chain,
+        label: str,
+        retries: int | None = None,
+        delay: float = 1.5,
+    ) -> bool:
+        if not hasattr(event, "send"):
+            return False
+        max_retries = self._get_send_retry_count() if retries is None else max(0, retries)
+        for attempt in range(max_retries + 1):
+            try:
+                await event.send(chain)
+                return True
+            except Exception as exc:
+                logger.warning(
+                    f"[fx] {label} send failed (attempt {attempt + 1}/{max_retries + 1}): {exc}"
+                )
+                if attempt < max_retries:
+                    await asyncio.sleep(delay)
+        return False
+
     async def _render_polymarket_image_comp(
         self,
         events: list[PolymarketEvent],
@@ -298,33 +328,41 @@ class FxMarketPlugin(Star):
                             translated=translated,
                             img_comp=img_comp,
                         )
-                        if hasattr(event, "send"):
-                            await event.send(forward_chain)
-                        else:
-                            yield forward_chain
-                        return
                     except Exception as exc:
-                        logger.warning(
-                            f"[fx] polymarket forward send failed, trying fallback: {exc}"
-                        )
-                        if img_comp is not None:
-                            try:
-                                text_forward_chain = self._build_polymarket_forward_chain(
-                                    event,
-                                    events,
-                                    query=poly_args,
-                                    translated=translated,
-                                    img_comp=None,
-                                )
-                                if hasattr(event, "send"):
-                                    await event.send(text_forward_chain)
-                                else:
-                                    yield text_forward_chain
-                                return
-                            except Exception as exc2:
-                                logger.warning(
-                                    f"[fx] polymarket text_forward fallback failed: {exc2}"
-                                )
+                        logger.warning(f"[fx] polymarket forward build failed: {exc}")
+                        forward_chain = None
+
+                    if forward_chain is not None:
+                        if not hasattr(event, "send"):
+                            yield forward_chain
+                            return
+                        if await self._send_chain_with_retry(
+                            event, forward_chain, "polymarket forward"
+                        ):
+                            return
+
+                    if img_comp is not None:
+                        try:
+                            text_forward_chain = self._build_polymarket_forward_chain(
+                                event,
+                                events,
+                                query=poly_args,
+                                translated=translated,
+                                img_comp=None,
+                            )
+                        except Exception as exc:
+                            logger.warning(
+                                f"[fx] polymarket text_forward build failed: {exc}"
+                            )
+                            text_forward_chain = None
+
+                        if text_forward_chain is not None and await self._send_chain_with_retry(
+                            event,
+                            text_forward_chain,
+                            "polymarket text_forward fallback",
+                            retries=min(1, self._get_send_retry_count()),
+                        ):
+                            return
                 elif mode == "text_forward":
                     try:
                         forward_chain = self._build_polymarket_forward_chain(
@@ -334,15 +372,18 @@ class FxMarketPlugin(Star):
                             translated=translated,
                             img_comp=None,
                         )
-                        if hasattr(event, "send"):
-                            await event.send(forward_chain)
-                        else:
-                            yield forward_chain
-                        return
                     except Exception as exc:
-                        logger.warning(
-                            f"[fx] polymarket forward send failed, fallback to text: {exc}"
-                        )
+                        logger.warning(f"[fx] polymarket text_forward build failed: {exc}")
+                        forward_chain = None
+
+                    if forward_chain is not None:
+                        if not hasattr(event, "send"):
+                            yield forward_chain
+                            return
+                        if await self._send_chain_with_retry(
+                            event, forward_chain, "polymarket text_forward"
+                        ):
+                            return
                 elif mode == "image":
                     img_comp = await self._render_polymarket_image_comp(
                         events,
@@ -350,25 +391,28 @@ class FxMarketPlugin(Star):
                         translated=translated,
                     )
                     if img_comp is not None:
-                        try:
-                            img_chain = event.chain_result([img_comp])
-                            if hasattr(event, "send"):
-                                await event.send(img_chain)
-                            else:
-                                yield img_chain
+                        img_chain = event.chain_result([img_comp])
+                        if not hasattr(event, "send"):
+                            yield img_chain
                             return
-                        except Exception as exc:
-                            logger.warning(
-                                f"[fx] polymarket card send failed, fallback to text: {exc}"
-                            )
+                        if await self._send_chain_with_retry(
+                            event, img_chain, "polymarket card"
+                        ):
+                            return
 
-                yield event.plain_result(
+                plain_chain = event.plain_result(
                     format_polymarket_events(
                         events,
                         output_format=self._get_output_format(),
                         translated=translated,
                     )
                 )
+                if hasattr(event, "send"):
+                    await self._send_chain_with_retry(
+                        event, plain_chain, "polymarket text"
+                    )
+                else:
+                    yield plain_chain
                 return
 
         pattern = rf"^/?{re.escape(keyword)}(?:\s+(.*))?$"

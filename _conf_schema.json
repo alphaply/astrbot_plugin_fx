@@ -127,5 +127,11 @@
     "type": "int",
     "default": 10,
     "hint": "单次行情 HTTP 请求超时秒数"
+  },
+  "send_retry_count": {
+    "description": "消息发送失败重试次数",
+    "type": "int",
+    "default": 2,
+    "hint": "发送图片、合并转发或文本遇 NapCat/NTQQ 超时等偶发报错时的自动重试次数（0~5），设为 0 表示不重试"
   }
 }
