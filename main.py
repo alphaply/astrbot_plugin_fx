@@ -206,7 +206,7 @@ class FxMarketPlugin(Star):
                         img_url = await self.html_render(
                             html_str,
                             {},
-                            options={"type": "png", "full_page": True},
+                            options={"type": "jpeg", "quality": 88, "full_page": True},
                         )
                         if img_url:
                             yield event.image_result(img_url)
