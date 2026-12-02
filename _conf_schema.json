@@ -71,7 +71,7 @@
     "description": "显示行情数据来源",
     "type": "bool",
     "default": true,
-    "hint": "在每条行情末尾附加来源标注（如 [OKX]、[东财]）"
+    "hint": "在行情底部汇总显示数据来源（如 📡 来源: OKX · 东财）"
   },
   "output_format": {
     "description": "消息输出格式",

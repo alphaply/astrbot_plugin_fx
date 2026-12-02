@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from .models import QuoteResult
 
+_PLAIN_DIVIDER = "──────────────"
+
 _SOURCE_LABELS = {
     "okx_spot": "OKX",
     "okx_perp": "OKX",
@@ -40,12 +42,12 @@ def format_price(price: float, currency: str = "$") -> str:
     return f"{currency}{num_str}"
 
 
-def format_change(
+def _split_change_icon(
     change_pct: float,
     color_style: str = "cn",
     icon_style: str = "circle",
-) -> str:
-    """Format 24h/daily percentage change with configurable color and icon style."""
+) -> tuple[str, str]:
+    """Return (icon, percentage_str) for a percentage change."""
     is_cn = color_style != "us"
     if icon_style == "square":
         up, down, flat = ("🟥", "🟩", "⬜") if is_cn else ("🟩", "🟥", "⬜")
@@ -59,10 +61,24 @@ def format_change(
         up, down, flat = ("🔴", "🟢", "⚪") if is_cn else ("🟢", "🔴", "⚪")
 
     if change_pct > 0:
-        return f"{up}+{change_pct:.2f}%"
+        return up, f"+{change_pct:.2f}%"
     if change_pct < 0:
-        return f"{down}{change_pct:.2f}%"
-    return f"{flat}0.00%"
+        return down, f"{change_pct:.2f}%"
+    return flat, "0.00%"
+
+
+def format_change(
+    change_pct: float,
+    color_style: str = "cn",
+    icon_style: str = "circle",
+) -> str:
+    """Format 24h/daily percentage change with configurable color and icon style."""
+    icon, pct_str = _split_change_icon(
+        change_pct,
+        color_style=color_style,
+        icon_style=icon_style,
+    )
+    return f"{icon}{pct_str}"
 
 
 def format_label(display_name: str, market: str, contract_type: str) -> str:
@@ -79,12 +95,15 @@ def format_quote_line(
 ) -> str:
     label = format_label(quote.display_name, quote.market, quote.contract_type)
     price_str = format_price(quote.price, quote.currency)
-    change_str = format_change(
+    icon, pct_str = _split_change_icon(
         quote.change_pct,
         color_style=color_style,
         icon_style=icon_style,
     )
-    line = f"{label} {price_str} ({change_str})"
+    if icon:
+        line = f"{icon} {label}  {price_str}  {pct_str}"
+    else:
+        line = f"{label}  {price_str}  {pct_str}"
     if show_source and quote.source:
         src_label = format_source_label(quote.source)
         if src_label:
@@ -198,15 +217,21 @@ def format_quote_list(
             rows.extend(f"> {note}" for note in notes)
         return "\n".join(rows)
 
-    notes = _collect_notes(quotes, errors, include_sources=False)
-    lines = [
+    notes = _collect_notes(quotes, errors, include_sources=show_source)
+    lines: list[str] = []
+    if title.strip():
+        lines.append(f"{_pick_heading_emoji(quotes)} {title.strip()}")
+        lines.append(_PLAIN_DIVIDER)
+    lines.extend(
         format_quote_line(
             q,
             color_style=color_style,
-            show_source=show_source,
+            show_source=False,
             icon_style=icon_style,
         )
         for q in quotes
-    ]
-    lines.extend(notes)
+    )
+    if notes:
+        lines.append(_PLAIN_DIVIDER)
+        lines.extend(notes)
     return "\n".join(lines)
