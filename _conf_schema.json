@@ -107,7 +107,7 @@
     "description": "Polymarket 结果以概率卡片图片发送",
     "type": "bool",
     "default": true,
-    "hint": "开启后自动渲染概率进度条卡片图片发送，渲染失败时自动降级为纯文本/Markdown"
+    "hint": "开启后由插件本地直接绘制概率进度条卡片图片发送（不依赖外部 t2i 服务），失败时自动降级为文字"
   },
   "polymarket_proxy": {
     "description": "Polymarket 专用代理地址（可选）",

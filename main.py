@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import re
 from pathlib import Path
 
+import astrbot.api.message_components as Comp
 import httpx
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, filter
@@ -16,7 +18,7 @@ from .llm_resolver import (
     extract_fallback_poly_queries,
 )
 from .models import PolymarketEvent, QuoteResult, WatchlistItem
-from .polymarket_card import render_polymarket_card_html
+from .polymarket_card import ensure_cjk_font, render_polymarket_card_image
 from .providers import CryptoProvider, EquityProvider, MarketRouter, PolymarketProvider
 from .storage import WatchlistStorage
 
@@ -84,6 +86,7 @@ class FxMarketPlugin(Star):
         self.equity_provider = EquityProvider(self.http_client)
         self.router = MarketRouter(self.crypto_provider, self.equity_provider)
         self.polymarket_provider = PolymarketProvider(self.polymarket_http_client)
+        self._poly_font_paths: tuple[str | None, str | None] | None = None
 
     @staticmethod
     def _build_http_client(timeout: float, proxy: str | None) -> httpx.AsyncClient:
@@ -198,21 +201,33 @@ class FxMarketPlugin(Star):
 
                 if self._get_polymarket_render_image():
                     try:
-                        html_str = render_polymarket_card_html(
-                            events,
-                            query=poly_args,
-                            translated=translated,
-                        )
-                        img_url = await self.html_render(
-                            html_str,
-                            {},
-                            options={"type": "jpeg", "quality": 88, "full_page": True},
-                        )
-                        if img_url:
-                            yield event.image_result(img_url)
+                        if self._poly_font_paths is None or not self._poly_font_paths[0]:
+                            self._poly_font_paths = await ensure_cjk_font(
+                                self.data_dir,
+                                self.polymarket_http_client,
+                            )
+                        reg_font, bold_font = self._poly_font_paths
+                        if reg_font:
+                            img_bytes = render_polymarket_card_image(
+                                events,
+                                query=poly_args,
+                                translated=translated,
+                                font_path=reg_font,
+                                bold_font_path=bold_font,
+                            )
+                            if hasattr(Comp.Image, "fromBytes"):
+                                img_comp = Comp.Image.fromBytes(img_bytes)
+                            else:
+                                img_comp = Comp.Image.fromBase64(
+                                    base64.b64encode(img_bytes).decode("ascii")
+                                )
+                            yield event.chain_result([img_comp])
                             return
+                        logger.warning("[fx] no CJK font available, fallback to text")
                     except Exception as exc:
-                        logger.warning(f"[fx] polymarket html_render failed, fallback to text: {exc}")
+                        logger.warning(
+                            f"[fx] polymarket local card render failed, fallback to text: {exc}"
+                        )
 
                 yield event.plain_result(
                     format_polymarket_events(
