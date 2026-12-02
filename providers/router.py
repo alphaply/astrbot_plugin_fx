@@ -1,8 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
-from typing import TYPE_CHECKING
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, Any, TypeVar
+
+try:
+    from astrbot.api import logger
+except ImportError:  # pragma: no cover - standalone test fallback
+    logger = logging.getLogger(__name__)
 
 from ..models import QuoteResult, WatchlistItem
 from .crypto import CryptoProvider, normalize_crypto_symbol
@@ -10,6 +17,9 @@ from .equity import EquityProvider
 
 if TYPE_CHECKING:
     from ..llm_resolver import LLMTargetResolver
+
+_T = TypeVar("_T")
+_R = TypeVar("_R")
 
 
 # Common aliases mapped directly to deterministic symbols or EastMoney secids
@@ -117,9 +127,61 @@ def parse_contract_intent(raw: str) -> tuple[str, bool]:
 class MarketRouter:
     """Routes user queries across crypto, equity/index, and optional LLM fallback."""
 
-    def __init__(self, crypto: CryptoProvider, equity: EquityProvider) -> None:
+    def __init__(
+        self,
+        crypto: CryptoProvider,
+        equity: EquityProvider,
+        *,
+        max_concurrency: int = 6,
+    ) -> None:
         self.crypto = crypto
         self.equity = equity
+        self.max_concurrency = max(1, int(max_concurrency))
+
+    async def _run_queue(
+        self,
+        items: list[_T],
+        worker_fn: Callable[[_T], Awaitable[_R]],
+        concurrency: int | None = None,
+    ) -> list[_R | Exception]:
+        """Process items concurrently using a bounded asyncio.Queue worker pool, preserving order."""
+        if not items:
+            return []
+
+        limit = max(1, int(concurrency if concurrency is not None else self.max_concurrency))
+        worker_count = min(limit, len(items))
+        queue: asyncio.Queue[tuple[int, _T] | None] = asyncio.Queue()
+        for idx, item in enumerate(items):
+            queue.put_nowait((idx, item))
+        for _ in range(worker_count):
+            queue.put_nowait(None)
+
+        results: list[Any] = [None] * len(items)
+
+        async def _worker() -> None:
+            while True:
+                entry = await queue.get()
+                if entry is None:
+                    queue.task_done()
+                    break
+                idx, payload = entry
+                try:
+                    results[idx] = await worker_fn(payload)
+                except Exception as exc:
+                    results[idx] = exc
+                finally:
+                    queue.task_done()
+
+        workers = [asyncio.create_task(_worker()) for _ in range(worker_count)]
+        try:
+            await asyncio.gather(*workers)
+        finally:
+            pending = [w for w in workers if not w.done()]
+            for w in pending:
+                w.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+        return results
 
     async def query(
         self,
@@ -151,17 +213,14 @@ class MarketRouter:
         if llm_resolver is not None:
             targets = await llm_resolver.resolve(q)
             if targets:
-                fetched = await asyncio.gather(
-                    *(
-                        self._fetch_by_target(
-                            t["symbol"],
-                            market=t["market"],
-                            contract_type="perp" if is_perp else t["contract_type"],
-                        )
-                        for t in targets
-                    ),
-                    return_exceptions=True,
-                )
+                async def _fetch_target(t: dict[str, str]) -> QuoteResult | None:
+                    return await self._fetch_by_target(
+                        t["symbol"],
+                        market=t["market"],
+                        contract_type="perp" if is_perp else t["contract_type"],
+                    )
+
+                fetched = await self._run_queue(targets, _fetch_target)
                 quotes: list[QuoteResult] = []
                 seen: set[tuple[str, str, str]] = set()
                 for item in fetched:
@@ -269,10 +328,12 @@ class MarketRouter:
         self,
         items: list[WatchlistItem],
         retry_failed: bool = True,
+        concurrency: int | None = None,
     ) -> list[tuple[WatchlistItem, QuoteResult | None]]:
-        results = await asyncio.gather(
-            *(self.query_watchlist_item(item) for item in items),
-            return_exceptions=True,
+        results = await self._run_queue(
+            items,
+            self.query_watchlist_item,
+            concurrency=concurrency,
         )
         output: list[tuple[WatchlistItem, QuoteResult | None]] = []
         failed_indices: list[int] = []
@@ -280,23 +341,46 @@ class MarketRouter:
             if isinstance(res, QuoteResult):
                 output.append((item, res))
             else:
+                if isinstance(res, Exception):
+                    logger.warning(f"[fx] watchlist query failed for {item.symbol}: {res}")
                 output.append((item, None))
                 failed_indices.append(idx)
 
         if retry_failed and failed_indices:
             await asyncio.sleep(0.25)
-            sem = asyncio.Semaphore(3)
-
-            async def _retry_one(item: WatchlistItem) -> QuoteResult | None:
-                async with sem:
-                    return await self.query_watchlist_item(item)
-
-            retry_results = await asyncio.gather(
-                *(_retry_one(items[idx]) for idx in failed_indices),
-                return_exceptions=True,
+            retry_concurrency = min(3, max(1, concurrency or self.max_concurrency))
+            retry_items = [items[idx] for idx in failed_indices]
+            retry_results = await self._run_queue(
+                retry_items,
+                self.query_watchlist_item,
+                concurrency=retry_concurrency,
             )
             for idx, res in zip(failed_indices, retry_results):
                 if isinstance(res, QuoteResult):
                     output[idx] = (items[idx], res)
 
+        return output
+
+    async def query_many_queries(
+        self,
+        raw_queries: list[str],
+        llm_resolver: LLMTargetResolver | None = None,
+        concurrency: int | None = None,
+    ) -> list[tuple[str, list[QuoteResult]]]:
+        async def _query_one(raw_q: str) -> list[QuoteResult]:
+            return await self.query_multi(raw_q, llm_resolver=llm_resolver)
+
+        results = await self._run_queue(
+            raw_queries,
+            _query_one,
+            concurrency=concurrency,
+        )
+        output: list[tuple[str, list[QuoteResult]]] = []
+        for raw_q, res in zip(raw_queries, results):
+            if isinstance(res, list):
+                output.append((raw_q, res))
+            else:
+                if isinstance(res, Exception):
+                    logger.warning(f"[fx] query failed for {raw_q}: {res}")
+                output.append((raw_q, []))
         return output

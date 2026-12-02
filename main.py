@@ -88,9 +88,18 @@ class FxMarketPlugin(Star):
             self._owns_poly_client = False
 
         hedge_delay = min(1.5, max(0.5, timeout * 0.25))
-        self.crypto_provider = CryptoProvider(self.http_client, hedge_delay=hedge_delay)
+        query_concurrency = self._get_query_concurrency()
+        self.crypto_provider = CryptoProvider(
+            self.http_client,
+            hedge_delay=hedge_delay,
+            max_concurrency_per_exchange=query_concurrency,
+        )
         self.equity_provider = EquityProvider(self.http_client)
-        self.router = MarketRouter(self.crypto_provider, self.equity_provider)
+        self.router = MarketRouter(
+            self.crypto_provider,
+            self.equity_provider,
+            max_concurrency=query_concurrency,
+        )
         self.polymarket_provider = PolymarketProvider(self.polymarket_http_client)
         self._poly_font_paths: tuple[str | None, str | None] | None = None
 
@@ -189,6 +198,13 @@ class FxMarketPlugin(Star):
             return min(5, max(0, val))
         except (TypeError, ValueError):
             return 2
+
+    def _get_query_concurrency(self) -> int:
+        try:
+            val = int(self.config.get("query_concurrency", 6))
+            return min(20, max(1, val))
+        except (TypeError, ValueError):
+            return 6
 
     async def _send_chain_with_retry(
         self,
@@ -495,24 +511,19 @@ class FxMarketPlugin(Star):
             return "未识别到需要添加的标的。"
 
         llm_resolver = self._get_llm_resolver()
-        results = await asyncio.gather(
-            *(self.router.query_multi(tok, llm_resolver=llm_resolver) for tok in tokens),
-            return_exceptions=True,
-        )
+        results = await self.router.query_many_queries(tokens, llm_resolver=llm_resolver)
 
         valid_items: list[WatchlistItem] = []
         downgraded: list[str] = []
         failed: list[str] = []
 
-        for tok, res in zip(tokens, results):
-            if isinstance(res, list) and res:
+        for tok, res in results:
+            if res:
                 for q in res:
                     valid_items.append(q.to_watchlist_item())
                     if q.downgraded_to_perp:
                         downgraded.append(q.display_name)
             else:
-                if isinstance(res, Exception):
-                    logger.warning(f"[fx] query failed for {tok}: {res}")
                 failed.append(tok)
 
         # If splitting failed (e.g. multi-word phrase), try whole phrase with LLM
@@ -572,14 +583,11 @@ class FxMarketPlugin(Star):
         tokens = split_target_tokens(raw_args)
 
         if len(tokens) > 1:
-            results = await asyncio.gather(
-                *(self.router.query_multi(tok, llm_resolver=llm_resolver) for tok in tokens),
-                return_exceptions=True,
-            )
+            results = await self.router.query_many_queries(tokens, llm_resolver=llm_resolver)
             quotes: list[QuoteResult] = []
             errors: list[str] = []
-            for tok, res in zip(tokens, results):
-                if isinstance(res, list) and res:
+            for tok, res in results:
+                if res:
                     quotes.extend(res)
                 else:
                     errors.append(tok)

@@ -56,6 +56,7 @@
 | `output_format` | `plain` | 消息输出格式：`plain`（纯文本紧凑）/ `markdown_list`（Markdown 列表卡片，推荐 QQ 手机端）/ `markdown_table`（3列精简表格，来源置底） |
 | `proxy` | `""` | 可选 HTTP/HTTPS 代理（如 `http://127.0.0.1:7890`） |
 | `request_timeout` | `10` | 单次行情 HTTP 请求超时时间（秒） |
+| `query_concurrency` | `6` | 批量查询自选或多个标的时的并发队列工作协程数（1~20，默认 6） |
 
 ---
 

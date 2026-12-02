@@ -35,7 +35,7 @@ class CryptoProvider:
         *,
         hedge_delay: float = 1.5,
         cooldown_seconds: float = 60.0,
-        max_concurrency_per_exchange: int = 4,
+        max_concurrency_per_exchange: int = 6,
     ) -> None:
         self.client = client
         self.hedge_delay = max(0.0, float(hedge_delay))
