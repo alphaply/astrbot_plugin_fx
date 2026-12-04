@@ -1,15 +1,11 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 import re
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, TypeVar
 
-try:
-    from astrbot.api import logger
-except ImportError:  # pragma: no cover - standalone test fallback
-    logger = logging.getLogger(__name__)
+from astrbot.api import logger
 
 from ..models import QuoteResult, WatchlistItem
 from .crypto import CryptoProvider, normalize_crypto_symbol
