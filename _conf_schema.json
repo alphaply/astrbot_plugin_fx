@@ -91,6 +91,18 @@
     "default": "",
     "hint": "如 http://127.0.0.1:7890；若服务器直连海外加密接口受限可配置"
   },
+  "crypto_use_proxy": {
+    "description": "加密货币接口启用代理 (OKX / Binance / Gate)",
+    "type": "bool",
+    "default": true,
+    "hint": "开启后加密货币行情复用上方 proxy 代理地址；关闭则直连且不读取系统环境变量代理"
+  },
+  "equity_use_proxy": {
+    "description": "国内股票/指数/基金接口启用代理 (东财 / 腾讯 / 新浪)",
+    "type": "bool",
+    "default": false,
+    "hint": "默认关闭（直连东财/腾讯/新浪，避免海外代理触发东财风控断连）；开启后将复用上方 proxy 代理地址"
+  },
   "polymarket_keyword": {
     "description": "Polymarket 触发关键词指令",
     "type": "string",

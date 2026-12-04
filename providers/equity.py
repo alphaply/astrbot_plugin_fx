@@ -35,7 +35,7 @@ def _classify_eastmoney(item: dict) -> tuple[str, str]:
         return "us", "$"
     if classify == "XETR" or mkt_num == "185" or "德股" in sec_type:
         return "eu", "€"
-    if classify in ("AStock", "Fund", "Bond") or mkt_num in ("0", "1"):
+    if classify in ("AStock", "Fund", "OTCFUND", "Bond") or mkt_num in ("0", "1", "150"):
         return "cn", "¥"
     if mkt_num == "100":
         return "index", ""
@@ -55,7 +55,7 @@ def _score_suggest_candidate(row: dict, query: str) -> float:
     score = 0.0
     if classify in _PRIMARY_CLASSIFIES:
         score += 100.0
-    elif classify == "Fund":
+    elif classify in ("Fund", "OTCFUND"):
         score += 50.0
     else:
         score -= 100.0
@@ -93,6 +93,8 @@ def _secid_to_tx_sina(secid: str, market: str) -> tuple[str | None, str | None]:
         return f"us{code.upper()}", f"gb_{code.lower()}"
     if mkt_num == "100" and code.upper() == "HSI":
         return "hkHSI", "hkHSI"
+    if mkt_num == "150":
+        return f"jj{code}", f"f_{code}"
     return None, None
 
 
@@ -112,6 +114,7 @@ class EquityProvider:
     QUOTE_URL = "https://push2.eastmoney.com/api/qt/stock/get"
     TENCENT_URL = "https://qt.gtimg.cn/q={code}"
     SINA_URL = "https://hq.sinajs.cn/list=s_{code}"
+    SINA_FUND_URL = "https://hq.sinajs.cn/list={code}"
 
     def __init__(self, client: httpx.AsyncClient) -> None:
         self.client = client
@@ -245,6 +248,29 @@ class EquityProvider:
             if not match:
                 return None
             parts = match.group(1).split("~")
+            if tx_code.lower().startswith("jj"):
+                if len(parts) < 8:
+                    return None
+                code = (parts[0] or tx_code[2:]).strip()
+                name = (parts[1] or display_name_hint or code).strip()
+                price = _safe_float(parts[5])
+                if price is None or price == 0:
+                    price = _safe_float(parts[2])
+                if price is None or price <= 0:
+                    return None
+                change_pct = _safe_float(parts[7], 0.0) or 0.0
+                return QuoteResult(
+                    symbol=code,
+                    display_name=name,
+                    price=price,
+                    change_pct=change_pct,
+                    currency="¥",
+                    market="cn",
+                    contract_type="spot",
+                    quote_id=quote_id,
+                    source="tencent",
+                )
+
             if len(parts) < 33:
                 return None
             name = (parts[1] or display_name_hint or tx_code).strip()
@@ -289,8 +315,14 @@ class EquityProvider:
         quote_id: str = "",
     ) -> QuoteResult | None:
         try:
+            is_otc_fund = sina_code.lower().startswith("f_")
+            url = (
+                self.SINA_FUND_URL.format(code=sina_code)
+                if is_otc_fund
+                else self.SINA_URL.format(code=sina_code)
+            )
             resp = await self.client.get(
-                self.SINA_URL.format(code=sina_code),
+                url,
                 headers={"Referer": "https://finance.sina.com.cn"},
             )
             if resp.status_code != 200:
@@ -302,6 +334,25 @@ class EquityProvider:
             parts = match.group(1).split(",")
             if len(parts) < 4:
                 return None
+            if is_otc_fund:
+                name = (parts[0] or display_name_hint or sina_code[2:]).strip()
+                price = _safe_float(parts[1])
+                if price is None:
+                    return None
+                prev_nav = _safe_float(parts[3])
+                change_pct = ((price - prev_nav) / prev_nav * 100.0) if (prev_nav and prev_nav > 0) else 0.0
+                return QuoteResult(
+                    symbol=sina_code[2:],
+                    display_name=name,
+                    price=price,
+                    change_pct=change_pct,
+                    currency="¥",
+                    market="cn",
+                    contract_type="spot",
+                    quote_id=quote_id,
+                    source="sina",
+                )
+
             name = (parts[0] or display_name_hint or sina_code).strip()
             price = _safe_float(parts[1])
             change_pct = _safe_float(parts[3], 0.0) or 0.0
@@ -328,8 +379,8 @@ class EquityProvider:
         if not q:
             return None
 
-        # Direct prefixed code support like sh000001, sz399001, hk00700
-        if re.fullmatch(r"(sh|sz|hk)\d{5,6}", q.lower()):
+        # Direct prefixed code support like sh000001, sz399001, hk00700, jj007467
+        if re.fullmatch(r"(?:sh|sz|hk|jj)\d{5,6}", q.lower()):
             tx_quote = await self.get_quote_tencent(q.lower())
             if tx_quote is not None:
                 return tx_quote

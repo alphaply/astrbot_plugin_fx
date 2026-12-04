@@ -78,33 +78,51 @@ class FxMarketPlugin(Star):
         timeout = float(self.config.get("request_timeout") or 10)
         proxy = str(self.config.get("proxy") or "").strip() or None
         poly_proxy = str(self.config.get("polymarket_proxy") or "").strip() or None
+        crypto_use_proxy = bool(self.config.get("crypto_use_proxy", True))
+        equity_use_proxy = bool(self.config.get("equity_use_proxy", False))
 
-        self.http_client = self._build_http_client(timeout, proxy)
-        if poly_proxy and poly_proxy != proxy:
-            self.polymarket_http_client = self._build_http_client(timeout, poly_proxy)
-            self._owns_poly_client = True
-        else:
-            self.polymarket_http_client = self.http_client
-            self._owns_poly_client = False
+        clients_by_key: dict[tuple[str | None, bool], httpx.AsyncClient] = {}
+
+        def _get_client(client_proxy: str | None, trust_env: bool) -> httpx.AsyncClient:
+            key = (client_proxy, trust_env)
+            client = clients_by_key.get(key)
+            if client is None:
+                client = self._build_http_client(timeout, client_proxy, trust_env=trust_env)
+                clients_by_key[key] = client
+            return client
+
+        crypto_client = _get_client(proxy if crypto_use_proxy else None, crypto_use_proxy)
+        equity_client = _get_client(proxy if equity_use_proxy else None, equity_use_proxy)
+        poly_client = _get_client(poly_proxy or proxy, True)
+
+        self._http_clients: list[httpx.AsyncClient] = list(clients_by_key.values())
+        self.http_client = crypto_client
+        self.equity_http_client = equity_client
+        self.polymarket_http_client = poly_client
 
         hedge_delay = min(1.5, max(0.5, timeout * 0.25))
         query_concurrency = self._get_query_concurrency()
         self.crypto_provider = CryptoProvider(
-            self.http_client,
+            crypto_client,
             hedge_delay=hedge_delay,
             max_concurrency_per_exchange=query_concurrency,
         )
-        self.equity_provider = EquityProvider(self.http_client)
+        self.equity_provider = EquityProvider(equity_client)
         self.router = MarketRouter(
             self.crypto_provider,
             self.equity_provider,
             max_concurrency=query_concurrency,
         )
-        self.polymarket_provider = PolymarketProvider(self.polymarket_http_client)
+        self.polymarket_provider = PolymarketProvider(poly_client)
         self._poly_font_paths: tuple[str | None, str | None] | None = None
 
     @staticmethod
-    def _build_http_client(timeout: float, proxy: str | None) -> httpx.AsyncClient:
+    def _build_http_client(
+        timeout: float,
+        proxy: str | None,
+        *,
+        trust_env: bool = True,
+    ) -> httpx.AsyncClient:
         client_kwargs: dict = {
             "timeout": httpx.Timeout(timeout, connect=min(timeout, 5.0)),
             "limits": httpx.Limits(
@@ -113,6 +131,7 @@ class FxMarketPlugin(Star):
                 keepalive_expiry=15.0,
             ),
             "follow_redirects": True,
+            "trust_env": trust_env,
             "headers": {
                 "User-Agent": (
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -125,9 +144,8 @@ class FxMarketPlugin(Star):
         return httpx.AsyncClient(**client_kwargs)
 
     async def terminate(self) -> None:
-        await self.http_client.aclose()
-        if self._owns_poly_client:
-            await self.polymarket_http_client.aclose()
+        for client in self._http_clients:
+            await client.aclose()
 
     def _get_keyword(self) -> str:
         kw = str(self.config.get("command_keyword") or "fx").strip()
