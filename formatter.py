@@ -262,7 +262,7 @@ def format_polymarket_events(
 ) -> str:
     """Format Polymarket prediction market events for plain text or markdown."""
     if output_format in ("markdown_table", "markdown_list"):
-        rows = ["### 🔮 Polymarket 预测市场", ""]
+        rows: list[str] = []
         for ev in events:
             display_title = _escape_md_cell(ev.translated_title or ev.title)
             status = "已结算" if ev.closed else "进行中"
@@ -274,12 +274,13 @@ def format_polymarket_events(
             if vol_str:
                 rows.append(f"- 成交量: {vol_str}")
             rows.append("")
-        rows.append("> 📡 来源: Polymarket")
         if not translated:
-            rows.append("> 💡 配置 LLM Provider 可自动中译英检索并翻译盘口")
+            rows.append("> 💡 配置 LLM Provider 可自动中译英检索并翻译内容")
+        while rows and rows[-1] == "":
+            rows.pop()
         return "\n".join(rows)
 
-    lines = ["🔮 Polymarket 预测市场", _PLAIN_DIVIDER]
+    lines: list[str] = []
     for idx, ev in enumerate(events):
         if idx > 0:
             lines.append("")
@@ -294,10 +295,10 @@ def format_polymarket_events(
             lines.append(f"成交量 {vol_str} · {status_text}")
         else:
             lines.append(status_text)
-    lines.append(_PLAIN_DIVIDER)
-    lines.append("📡 来源: Polymarket")
     if not translated:
-        lines.append("💡 配置 LLM Provider 可自动中译英检索并翻译盘口")
+        if lines:
+            lines.append("")
+        lines.append("💡 配置 LLM Provider 可自动中译英检索并翻译内容")
     return "\n".join(lines)
 
 
@@ -315,12 +316,12 @@ def format_polymarket_forward_nodes(
     translated: bool = True,
 ) -> list[str]:
     """Build per-node text blocks for sending Polymarket results as forward chat history."""
-    header_lines = ["🔮 Polymarket 预测市场汇总"]
+    header_lines: list[str] = []
     if query.strip():
         header_lines.append(f"检索词：{query.strip()}")
-    header_lines.append(f"共 {len(events)} 个相关盘口 · 📡 来源: Polymarket")
+    header_lines.append(f"共 {len(events)} 个相关事件")
     if not translated:
-        header_lines.append("💡 配置 LLM Provider 可自动中译英检索并翻译盘口")
+        header_lines.append("💡 配置 LLM Provider 可自动中译英检索并翻译内容")
 
     blocks = ["\n".join(header_lines)]
     for ev in events:
@@ -331,7 +332,7 @@ def format_polymarket_forward_nodes(
             bar = _format_prob_bar(o.probability)
             ret_str = "" if ev.closed else _format_return_multiplier(o.probability)
             if ret_str:
-                ev_lines.append(f"• {o.label}  {bar} {o.probability:.1f}%（回报 {ret_str}）")
+                ev_lines.append(f"• {o.label}  {bar} {o.probability:.1f}%（{ret_str}）")
             else:
                 ev_lines.append(f"• {o.label}  {bar} {o.probability:.1f}%")
         vol_str = format_volume(ev.volume)

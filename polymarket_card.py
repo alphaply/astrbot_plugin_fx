@@ -346,7 +346,7 @@ def render_polymarket_card_image(
 
     # Header accent bar + title
     draw.rounded_rectangle((pad_x, pad_y + 4, pad_x + 6, pad_y + 28), radius=3, fill="#6366f1")
-    header_title = "Polymarket 预测市场"
+    header_title = "事件概率一览"
     draw.text((pad_x + 16, pad_y), header_title, font=font_header, fill="#f8fafc")
 
     if query.strip():
@@ -468,14 +468,13 @@ def render_polymarket_card_image(
 
     # Footer
     footer_y = y + 2
-    draw.text((pad_x, footer_y), "数据来源: Polymarket", font=font_footer, fill="#64748b")
     right_note = "实时隐含概率"
     rn_w, _ = _text_size(draw, right_note, font_footer)
     draw.text((width - pad_x - rn_w, footer_y), right_note, font=font_footer, fill="#64748b")
     if not translated:
         draw.text(
             (pad_x, footer_y + 18),
-            "提示：配置 LLM Provider 后可自动中译英检索并翻译盘口",
+            "提示：配置 LLM Provider 后可自动中译英检索并翻译内容",
             font=font_footer,
             fill="#94a3b8",
         )

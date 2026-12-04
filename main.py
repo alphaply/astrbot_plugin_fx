@@ -314,7 +314,7 @@ class FxMarketPlugin(Star):
         nodes = [
             Comp.Node(
                 uin=uin,
-                name="Polymarket 预测市场",
+                name="事件概率汇总",
                 content=[Comp.Plain(blocks[0])],
             )
         ]
@@ -322,7 +322,7 @@ class FxMarketPlugin(Star):
             nodes.append(
                 Comp.Node(
                     uin=uin,
-                    name="Polymarket 概率图表",
+                    name="概率图表",
                     content=[img_comp],
                 )
             )
@@ -330,7 +330,7 @@ class FxMarketPlugin(Star):
             nodes.append(
                 Comp.Node(
                     uin=uin,
-                    name="Polymarket 预测市场",
+                    name="事件概率汇总",
                     content=[Comp.Plain(block)],
                 )
             )
@@ -704,11 +704,11 @@ class FxMarketPlugin(Star):
             return (
                 [],
                 False,
-                "Polymarket 请求失败，请检查网络或代理配置（proxy / polymarket_proxy）。",
+                "查询请求失败，请检查网络或代理配置（proxy / polymarket_proxy）。",
             )
 
         if not events:
-            msg = f"未在 Polymarket 找到与「{cleaned}」相关的盘口。"
+            msg = f"未找到与「{cleaned}」相关的事件。"
             if llm_helper is None and re.search(r"[^\x00-\x7f]", cleaned):
                 msg += "\n💡 提示：在插件配置中设置 llm_provider_id 后可自动将中文转为英文检索并翻译结果。"
             return [], False, msg
@@ -734,7 +734,7 @@ class FxMarketPlugin(Star):
                 f"| `{kw} <标的>` | 查询加密/A股/港股/美股/指数 | `{kw} btc` / `{kw} btc合约` / `{kw} 标普500` / `{kw} aapl` |\n"
                 f"| `{kw} 添加 <标的...>` | 批量加入自选（默认现货，无现货自动降级合约） | `{kw} 添加 BTC ETH` |\n"
                 f"| `{kw} 移除 <标的...>` | 批量移出自选 | `{kw} 移除 BTC` |\n"
-                f"| `{poly_kw} <事件>` | 检索 Polymarket 预测盘口并生成概率卡片 | `{poly_kw} DeepSeek模型flash发布时间` |\n"
+                f"| `{poly_kw} <事件>` | 检索事件概率并生成概率卡片 | `{poly_kw} DeepSeek模型flash发布时间` |\n"
                 f"| `{kw} 帮助` | 查看帮助说明（支持 `{kw} help`） | `{kw} 帮助` |\n\n"
                 f"> 💡 AI 辅助：配置 LLM Provider 后，支持「`{kw} 数字黄金`」「`{poly_kw} 美联储降息`」等模糊/中文检索与翻译"
             )
@@ -745,7 +745,7 @@ class FxMarketPlugin(Star):
             f"  示例：{kw} btc / {kw} btc合约 / {kw} 标普500 / {kw} 上证指数 / {kw} aapl\n"
             f"• {kw} 添加 <标的1> <标的2>... — 批量加入自选（默认现货，无现货自动降级合约）\n"
             f"• {kw} 移除 <标的1> <标的2>... — 批量移出自选\n"
-            f"• {poly_kw} <事件> — 检索 Polymarket 预测盘口并生成概率卡片（如 {poly_kw} DeepSeek模型flash发布时间）\n"
+            f"• {poly_kw} <事件> — 检索事件概率并生成概率卡片（如 {poly_kw} DeepSeek模型flash发布时间）\n"
             f"• {kw} 帮助 — 查看本帮助说明（支持 {kw} help）\n"
             f"• AI 辅助：配置 LLM Provider 后，支持「{kw} 数字黄金」「{poly_kw} 美联储降息」等模糊/中文检索与翻译"
         )
