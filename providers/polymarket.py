@@ -72,12 +72,28 @@ class PolymarketProvider:
 
         parsed_outcomes: list[PolymarketOutcome] = []
         if is_grouped:
-            open_markets = [
-                m for m in markets if isinstance(m, dict) and not m.get("closed", False)
+            dict_markets = [m for m in markets if isinstance(m, dict)]
+            tradable_markets = [
+                m
+                for m in dict_markets
+                if not m.get("closed", False)
+                and m.get("active", True) is not False
+                and m.get("acceptingOrders", True) is not False
             ]
-            target_markets = open_markets if open_markets else [
-                m for m in markets if isinstance(m, dict)
+            active_open_markets = [
+                m
+                for m in dict_markets
+                if not m.get("closed", False) and m.get("active", True) is not False
             ]
+            active_any_markets = [
+                m for m in dict_markets if m.get("active", True) is not False
+            ]
+            target_markets = (
+                tradable_markets
+                or active_open_markets
+                or active_any_markets
+                or dict_markets
+            )
             for m in target_markets:
                 outcomes_raw = _parse_json_list(m.get("outcomes"))
                 prices_raw = _parse_json_list(m.get("outcomePrices"))
@@ -103,9 +119,8 @@ class PolymarketProvider:
                         closed=bool(m.get("closed", False)),
                     )
                 )
-            if len(parsed_outcomes) > max_outcomes:
-                parsed_outcomes.sort(key=lambda o: o.probability, reverse=True)
-                parsed_outcomes = parsed_outcomes[:max_outcomes]
+            parsed_outcomes.sort(key=lambda o: o.probability, reverse=True)
+            parsed_outcomes = parsed_outcomes[:max_outcomes]
         else:
             m = markets[0] if isinstance(markets[0], dict) else None
             if m is not None:

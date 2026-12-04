@@ -161,15 +161,16 @@ _POLY_QUERY_PROMPT = """你是一个 Polymarket 预测市场检索助手。用�
 - "今年美联储会降息几次" -> {"queries": ["Fed rate cut", "Federal Reserve"]}
 - "比特币年底能到10万吗" -> {"queries": ["Bitcoin 100k", "Bitcoin"]}"""
 
-_POLY_TRANSLATE_PROMPT = """你是一个 Polymarket 预测市场信息整理与翻译助手。
-给定用户的原始查询和若干候选英文 Polymarket 盘口（带 index 编号），请从中挑选最相关的盘口（最多按要求数量返回），并将盘口标题和选项标签翻译成简洁自然的中文。
+_POLY_TRANSLATE_PROMPT = """你是一个英文事件概率信息整理与翻译助手。
+给定用户的原始查询和若干候选英文事件（带 index 编号），请从中挑选最相关的事件（最多按要求数量返回），并将事件标题和选项标签翻译成简洁自然的中文。
 严格只返回一行合法 JSON（不要解释、不要 Markdown）：
 {"selected": [{"index": 0, "title_zh": "中文标题", "outcomes_zh": ["选项1中文", "选项2中文"]}]}
 
 要求：
 1. index 必须来自输入候选列表中的真实 index，按相关性从高到低排序。
-2. outcomes_zh 的长度和顺序必须与对应候选事件的 outcomes 完全一致（例如 "Yes" -> "是"，"No" -> "否"，"December 31" -> "12月31日前"）。
-3. 标题尽量简明清晰，去掉冗余后缀但保留核心时间/条件。"""
+2. outcomes_zh 的长度和顺序必须与对应候选事件的 outcomes 完全一致（例如 "Yes" -> "是"，"No" -> "否"，"Other" -> "其他"，"December 31" -> "12月31日前"）。
+3. 标题尽量简明自然，去掉冗余后缀但保留核心时间/条件，避免使用「盘口」「下注」「预测市场」等词。
+4. 专有名词规范统一：常见大厂可用通用中文名（如 Google -> 谷歌、Alibaba -> 阿里巴巴、ByteDance -> 字节跳动、Microsoft -> 微软、Nvidia -> 英伟达、Tencent -> 腾讯、Xiaomi -> 小米、Baidu -> 百度、Z.ai -> 智谱 (Z.ai)、Moonshot -> 月之暗面、SpaceXAI -> xAI），国际科技公司及模型代号保留英文原名（如 OpenAI、Anthropic、Meta、DeepSeek、Mistral、gemini-4-carbon-high 等），不要生硬直译模型代号。"""
 
 
 class PolymarketLLMHelper:
