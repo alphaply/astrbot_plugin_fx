@@ -33,6 +33,12 @@ _HELP_VERBS = {"帮助", "help", "?", "？"}
 _STANDALONE_MODIFIERS = {"合约", "永续", "永续合约", "perp", "swap"}
 
 
+def _is_ntqq_send_timeout(exc: Exception) -> bool:
+    """Detect NapCat/NTQQ sendMsg timeout (retcode=1200) where hammering retries stalls."""
+    msg = str(exc).lower()
+    return "nodeikernelmsgservice/sendmsg" in msg or "onmsginfolistupdate" in msg
+
+
 def split_target_tokens(raw_args: str) -> list[str]:
     """Split multi-target arguments, merging standalone modifiers like '合约 BTC'."""
     parts = [p for p in re.split(r"[\s,，、]+", raw_args.strip()) if p]
@@ -231,10 +237,12 @@ class FxMarketPlugin(Star):
         label: str,
         retries: int | None = None,
         delay: float = 1.5,
+        ntqq_timeout_max_retries: int = 1,
     ) -> bool:
         if not hasattr(event, "send"):
             return False
         max_retries = self._get_send_retry_count() if retries is None else max(0, retries)
+        ntqq_limit = min(max_retries, max(0, ntqq_timeout_max_retries))
         for attempt in range(max_retries + 1):
             try:
                 await event.send(chain)
@@ -243,7 +251,15 @@ class FxMarketPlugin(Star):
                 logger.warning(
                     f"[fx] {label} send failed (attempt {attempt + 1}/{max_retries + 1}): {exc}"
                 )
-                if attempt < max_retries:
+                if _is_ntqq_send_timeout(exc):
+                    if attempt >= ntqq_limit:
+                        logger.warning(
+                            f"[fx] {label} hit NTQQ sendMsg timeout (likely QQ risk-control or NapCat upload stall); aborting remaining retries to fallback"
+                        )
+                        return False
+                    if attempt < max_retries:
+                        await asyncio.sleep(max(delay, 2.5))
+                elif attempt < max_retries:
                     await asyncio.sleep(delay)
         return False
 
@@ -401,6 +417,7 @@ class FxMarketPlugin(Star):
                             text_forward_chain,
                             "polymarket text_forward fallback",
                             retries=min(1, self._get_send_retry_count()),
+                            ntqq_timeout_max_retries=0,
                         ):
                             return
                 elif mode == "text_forward":
@@ -436,23 +453,41 @@ class FxMarketPlugin(Star):
                             yield img_chain
                             return
                         if await self._send_chain_with_retry(
-                            event, img_chain, "polymarket card"
+                            event,
+                            img_chain,
+                            "polymarket card",
+                            ntqq_timeout_max_retries=0,
+                        ):
+                            return
+                        try:
+                            text_forward_chain = self._build_polymarket_forward_chain(
+                                event,
+                                events,
+                                query=poly_args,
+                                translated=translated,
+                                img_comp=None,
+                            )
+                        except Exception as exc:
+                            logger.warning(
+                                f"[fx] polymarket text_forward build failed: {exc}"
+                            )
+                            text_forward_chain = None
+
+                        if text_forward_chain is not None and await self._send_chain_with_retry(
+                            event,
+                            text_forward_chain,
+                            "polymarket text_forward fallback",
+                            retries=0,
                         ):
                             return
 
-                plain_chain = event.plain_result(
+                yield event.plain_result(
                     format_polymarket_events(
                         events,
                         output_format=self._get_output_format(),
                         translated=translated,
                     )
                 )
-                if hasattr(event, "send"):
-                    await self._send_chain_with_retry(
-                        event, plain_chain, "polymarket text"
-                    )
-                else:
-                    yield plain_chain
                 return
 
         pattern = rf"^/?{re.escape(keyword)}(?:\s+(.*))?$"
