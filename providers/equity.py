@@ -12,9 +12,10 @@ _MARKET_CURRENCY = {
     "us": "$",
     "index": "",
     "eu": "€",
+    "forex": "",
 }
 
-_PRIMARY_CLASSIFIES = {"AStock", "UsStock", "HK", "Index", "UniversalIndex"}
+_PRIMARY_CLASSIFIES = {"AStock", "UsStock", "HK", "Index", "UniversalIndex", "FOREX"}
 _DERIVATIVE_KEYWORDS = ("etf", "期权", "做多", "做空", "收益策略", "购", "沽", "牛", "熊")
 _SHORT_NAMES = {
     "英国富时100": "富时100",
@@ -35,6 +36,8 @@ def _classify_eastmoney(item: dict) -> tuple[str, str]:
         return "us", "$"
     if classify == "XETR" or mkt_num == "185" or "德股" in sec_type:
         return "eu", "€"
+    if classify == "FOREX" or mkt_num in ("119", "120"):
+        return "forex", ""
     if classify in ("AStock", "Fund", "OTCFUND", "Bond") or mkt_num in ("0", "1", "150"):
         return "cn", "¥"
     if mkt_num == "100":
@@ -91,8 +94,25 @@ def _secid_to_tx_sina(secid: str, market: str) -> tuple[str | None, str | None]:
         return tx, tx
     if mkt_num in ("105", "106", "107") or market == "us":
         return f"us{code.upper()}", f"gb_{code.lower()}"
-    if mkt_num == "100" and code.upper() == "HSI":
-        return "hkHSI", "hkHSI"
+    if mkt_num == "100":
+        code_upper = code.upper()
+        global_index_map = {
+            "HSI": ("hkHSI", "int_hangseng"),
+            "NDX": ("usNDX", "int_nasdaq"),
+            "SPX": ("usINX", "int_sp500"),
+            "DJIA": ("usDJI", "int_dji"),
+            "DJI": ("usDJI", "int_dji"),
+            "N225": (None, "int_nikkei"),
+            "FTSE": (None, "int_ftse"),
+            "XIN9": (None, "hf_CHA50CFD"),
+            "UDI": ("whDINIW", "DINIW"),
+        }
+        if code_upper in global_index_map:
+            return global_index_map[code_upper]
+        return None, None
+    if mkt_num in ("119", "120") or market == "forex":
+        clean = code.upper()
+        return f"wh{clean}", f"fx_s{clean.lower()}"
     if mkt_num == "150":
         return f"jj{code}", f"f_{code}"
     return None, None
@@ -157,7 +177,7 @@ class EquityProvider:
             tx_quote = await self.get_quote_tencent(tx_code, market_hint, display_name_hint, secid)
             if tx_quote is not None:
                 return tx_quote
-        if sina_code and market_hint in ("cn", "index"):
+        if sina_code and market_hint in ("cn", "index", "forex", ""):
             sina_quote = await self.get_quote_sina(sina_code, market_hint, display_name_hint, secid)
             if sina_quote is not None:
                 return sina_quote
@@ -271,6 +291,28 @@ class EquityProvider:
                     source="tencent",
                 )
 
+            if tx_code.lower().startswith("wh"):
+                if len(parts) < 14:
+                    return None
+                name = (parts[1] or display_name_hint or tx_code[2:]).strip()
+                code = (parts[2] or tx_code[2:]).strip().upper()
+                price = _safe_float(parts[3])
+                if price is None or price <= 0:
+                    return None
+                change_pct = _safe_float(parts[13], 0.0) or 0.0
+                market = market_hint or ("index" if code == "DINIW" else "forex")
+                return QuoteResult(
+                    symbol=code,
+                    display_name=display_name_hint or name,
+                    price=price,
+                    change_pct=change_pct,
+                    currency="",
+                    market=market,
+                    contract_type="spot",
+                    quote_id=quote_id,
+                    source="tencent",
+                )
+
             if len(parts) < 33:
                 return None
             name = (parts[1] or display_name_hint or tx_code).strip()
@@ -292,6 +334,7 @@ class EquityProvider:
             currency = _MARKET_CURRENCY.get(market, "")
             clean_code = code.split(".")[0] if "." in code else code
             display_name = clean_code if market == "us" else name
+            display_name = _SHORT_NAMES.get(display_name, display_name)
 
             return QuoteResult(
                 symbol=clean_code,
@@ -315,10 +358,15 @@ class EquityProvider:
         quote_id: str = "",
     ) -> QuoteResult | None:
         try:
-            is_otc_fund = sina_code.lower().startswith("f_")
+            lower_code = sina_code.lower()
+            is_otc_fund = lower_code.startswith("f_")
+            is_forex = lower_code.startswith("fx_s") or sina_code.upper() == "DINIW"
+            is_int_index = lower_code.startswith("int_")
+            is_hf_future = lower_code.startswith("hf_")
+            use_direct_list = is_otc_fund or is_forex or is_int_index or is_hf_future
             url = (
                 self.SINA_FUND_URL.format(code=sina_code)
-                if is_otc_fund
+                if use_direct_list
                 else self.SINA_URL.format(code=sina_code)
             )
             resp = await self.client.get(
@@ -332,6 +380,57 @@ class EquityProvider:
             if not match:
                 return None
             parts = match.group(1).split(",")
+            if is_forex:
+                if len(parts) < 10:
+                    return None
+                price = _safe_float(parts[1])
+                if price is None or price <= 0:
+                    return None
+                prev_close = _safe_float(parts[3])
+                name = (display_name_hint or parts[9] or sina_code).strip()
+                raw_pct = _safe_float(parts[10]) if len(parts) > 10 else None
+                if raw_pct is not None:
+                    change_pct = raw_pct
+                elif prev_close and prev_close > 0:
+                    change_pct = (price - prev_close) / prev_close * 100.0
+                else:
+                    change_pct = 0.0
+                symbol = sina_code[4:].upper() if lower_code.startswith("fx_s") else sina_code.upper()
+                market = market_hint or ("index" if symbol == "DINIW" else "forex")
+                return QuoteResult(
+                    symbol=symbol,
+                    display_name=name,
+                    price=price,
+                    change_pct=change_pct,
+                    currency="",
+                    market=market,
+                    contract_type="spot",
+                    quote_id=quote_id,
+                    source="sina",
+                )
+
+            if is_hf_future:
+                if len(parts) < 8:
+                    return None
+                price = _safe_float(parts[0])
+                prev_close = _safe_float(parts[7])
+                if price is None or price <= 0:
+                    return None
+                change_pct = ((price - prev_close) / prev_close * 100.0) if (prev_close and prev_close > 0) else 0.0
+                symbol = sina_code[3:].upper()
+                name = (display_name_hint or symbol).strip()
+                return QuoteResult(
+                    symbol=symbol,
+                    display_name=name,
+                    price=price,
+                    change_pct=change_pct,
+                    currency="",
+                    market=market_hint or "index",
+                    contract_type="spot",
+                    quote_id=quote_id,
+                    source="sina",
+                )
+
             if len(parts) < 4:
                 return None
             if is_otc_fund:
@@ -353,16 +452,16 @@ class EquityProvider:
                     source="sina",
                 )
 
-            name = (parts[0] or display_name_hint or sina_code).strip()
+            name = ((display_name_hint or parts[0]) if is_int_index else (parts[0] or display_name_hint or sina_code)).strip()
             price = _safe_float(parts[1])
             change_pct = _safe_float(parts[3], 0.0) or 0.0
             if price is None:
                 return None
-            market = "index" if "指数" in name else market_hint
+            market = "index" if (is_int_index or "指数" in name) else market_hint
             currency = _MARKET_CURRENCY.get(market, "¥")
             return QuoteResult(
                 symbol=re.sub(r"^(sh|sz)", "", sina_code),
-                display_name=name,
+                display_name=_SHORT_NAMES.get(name, name),
                 price=price,
                 change_pct=change_pct,
                 currency=currency,
