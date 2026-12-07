@@ -279,6 +279,7 @@ class FxMarketPlugin(Star):
             if not reg_font:
                 logger.warning("[fx] no CJK font available for polymarket card")
                 return None
+            await self.polymarket_provider.populate_price_history(events)
             img_bytes = render_polymarket_card_image(
                 events,
                 query=query,

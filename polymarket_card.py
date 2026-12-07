@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -8,7 +9,7 @@ import httpx
 from PIL import Image, ImageDraw, ImageFont
 
 from .formatter import format_volume
-from .models import PolymarketEvent
+from .models import PolymarketEvent, PolymarketOutcome
 
 _FONT_EXTENSIONS = (".ttf", ".ttc", ".otf")
 _CJK_FONT_HINTS = (
@@ -58,6 +59,18 @@ _FONT_DOWNLOAD_URLS = (
     "https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf",
     "https://github.com/google/fonts/raw/main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf",
 )
+
+_POSITIVE_LABELS = {"yes", "是", "up", "涨", "上涨", "高于", "支持", "通过"}
+_NEGATIVE_LABELS = {"no", "否", "down", "跌", "下跌", "低于", "反对", "不通过"}
+_SERIES_PALETTE = (
+    "#38bdf8",
+    "#f59e0b",
+    "#a855f7",
+    "#22c55e",
+    "#f43f5e",
+    "#06b6d4",
+)
+_UTC8 = timezone(timedelta(hours=8))
 
 
 def _first_existing(paths: tuple[str, ...]) -> str | None:
@@ -193,6 +206,73 @@ def _bar_color(probability: float) -> str:
     return "#94a3b8"
 
 
+def _is_binary_event(outcomes: list[PolymarketOutcome]) -> bool:
+    if len(outcomes) != 2:
+        return False
+    labels_norm = {o.label.strip().lower() for o in outcomes}
+    if labels_norm <= (_POSITIVE_LABELS | _NEGATIVE_LABELS):
+        return True
+    if outcomes[0].volume > 0 and outcomes[0].volume == outcomes[1].volume:
+        return True
+    return False
+
+
+def _series_color(label: str, index: int, is_binary: bool) -> str:
+    norm = label.strip().lower()
+    if norm in _POSITIVE_LABELS:
+        return "#22c55e"
+    if norm in _NEGATIVE_LABELS:
+        return "#f43f5e"
+    if is_binary and index == 0:
+        return "#22c55e"
+    if is_binary and index == 1:
+        return "#f43f5e"
+    return _SERIES_PALETTE[index % len(_SERIES_PALETTE)]
+
+
+def _hex_to_rgba(color: str, alpha: int = 255) -> tuple[int, int, int, int]:
+    cleaned = color.lstrip("#")
+    r = int(cleaned[0:2], 16)
+    g = int(cleaned[2:4], 16)
+    b = int(cleaned[4:6], 16)
+    return (r, g, b, alpha)
+
+
+def _pick_y_max(max_val: float, is_binary: bool, plotted_count: int) -> int:
+    if is_binary and plotted_count >= 2:
+        return 100
+    target = max_val * 1.12
+    for step in (20, 40, 50, 60, 80, 100):
+        if step >= target:
+            return step
+    return 100
+
+
+def _format_axis_time(ts: int, span_seconds: int) -> str:
+    dt = datetime.fromtimestamp(ts, tz=_UTC8)
+    if span_seconds < 48 * 3600:
+        return dt.strftime("%m-%d %H:%M")
+    if span_seconds <= 180 * 86400:
+        return dt.strftime("%m-%d")
+    return dt.strftime("%y-%m")
+
+
+def _draw_dashed_hline(
+    draw: ImageDraw.ImageDraw,
+    x1: int,
+    x2: int,
+    y: int,
+    fill: str,
+    dash: int = 4,
+    gap: int = 4,
+) -> None:
+    x = x1
+    while x < x2:
+        seg_end = min(x2, x + dash)
+        draw.line((x, y, seg_end, y), fill=fill, width=1)
+        x += dash + gap
+
+
 def _draw_pill(
     draw: ImageDraw.ImageDraw,
     right_x: int,
@@ -220,6 +300,171 @@ def _draw_pill(
     return left_x
 
 
+def _render_line_chart_block(
+    img: Image.Image,
+    draw: ImageDraw.ImageDraw,
+    *,
+    x: int,
+    y: int,
+    w: int,
+    chart_h: int,
+    outcomes: list[PolymarketOutcome],
+    is_binary: bool,
+    font_legend: ImageFont.FreeTypeFont,
+    font_legend_pct: ImageFont.FreeTypeFont,
+    font_axis: ImageFont.FreeTypeFont,
+) -> None:
+    """Render legend + Polymarket-style multi-series probability trend line chart."""
+    col_gap = 12
+    col_w = (w - col_gap) // 2
+    row_h = 20
+    num_rows = (len(outcomes) + 1) // 2
+
+    # 1. Legend (2-column compact grid, ordered by volume descending)
+    for idx, outcome in enumerate(outcomes):
+        row = idx // 2
+        col = idx % 2
+        cell_x = x + col * (col_w + col_gap)
+        cell_y = y + row * row_h
+        color = _series_color(outcome.label, idx, is_binary)
+
+        dot_cx = cell_x + 5
+        dot_cy = cell_y + 9
+        draw.ellipse(
+            (dot_cx - 4, dot_cy - 4, dot_cx + 4, dot_cy + 4),
+            fill=color,
+        )
+
+        pct = max(0.0, min(100.0, outcome.probability))
+        pct_str = f"{pct:.1f}%"
+        pct_w, _ = _text_size(draw, pct_str, font_legend_pct)
+        pct_x = cell_x + col_w - pct_w
+        draw.text((pct_x, cell_y + 1), pct_str, font=font_legend_pct, fill=color)
+
+        right_reserved = pct_w + 6
+        vol_tag = "" if is_binary else format_volume(outcome.volume)
+        if vol_tag:
+            vol_w, _ = _text_size(draw, vol_tag, font_axis)
+            vol_x = pct_x - vol_w - 5
+            draw.text((vol_x, cell_y + 3), vol_tag, font=font_axis, fill="#64748b")
+            right_reserved += vol_w + 6
+
+        label_x = cell_x + 14
+        label_max_w = max(48, col_w - 14 - right_reserved)
+        label_text = _ellipsize(draw, outcome.label, font_legend, label_max_w)
+        draw.text((label_x, cell_y + 1), label_text, font=font_legend, fill="#e2e8f0")
+
+    chart_top = y + num_rows * row_h + 6
+
+    # 2. Recessed chart box
+    draw.rounded_rectangle(
+        (x, chart_top, x + w, chart_top + chart_h),
+        radius=10,
+        fill="#0d1526",
+        outline="#1e293b",
+        width=1,
+    )
+
+    plot_left = 10
+    plot_right = w - 42
+    plot_top = 12
+    plot_bottom = chart_h - 24
+
+    plotted = [(idx, o) for idx, o in enumerate(outcomes) if len(o.history) >= 2]
+    all_probs = [p for _, o in plotted for _, p in o.history] + [
+        o.probability for o in outcomes
+    ]
+    max_val = max(all_probs, default=50.0)
+    y_max = _pick_y_max(max_val, is_binary=is_binary, plotted_count=len(plotted))
+
+    # Y-axis dashed gridlines + right labels
+    for frac in (0.0, 0.25, 0.5, 0.75, 1.0):
+        gy = int(round(chart_top + plot_bottom - frac * (plot_bottom - plot_top)))
+        _draw_dashed_hline(draw, x + plot_left, x + plot_right, gy, fill="#1e293b")
+        tick_label = f"{int(round(y_max * frac))}%"
+        tw, th = _text_size(draw, tick_label, font_axis)
+        draw.text(
+            (x + w - 6 - tw, gy - th // 2 - 1),
+            tick_label,
+            font=font_axis,
+            fill="#64748b",
+        )
+
+    # X-axis timestamps
+    all_ts = [t for _, o in plotted for t, _ in o.history]
+    t_min = min(all_ts)
+    t_max = max(all_ts)
+    if t_max <= t_min:
+        t_max = t_min + 3600
+    span = t_max - t_min
+
+    for frac in (0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0):
+        ts_val = int(round(t_min + frac * span))
+        t_str = _format_axis_time(ts_val, span)
+        tw, _ = _text_size(draw, t_str, font_axis)
+        cx = x + plot_left + frac * (plot_right - plot_left) - tw / 2.0
+        clamped_x = int(round(max(x + plot_left, min(x + plot_right - tw, cx))))
+        draw.text(
+            (clamped_x, chart_top + plot_bottom + 6),
+            t_str,
+            font=font_axis,
+            fill="#64748b",
+        )
+
+    # 3. 2x supersampled anti-aliased lines + endpoint markers
+    scale = 2
+    overlay = Image.new("RGBA", (w * scale, chart_h * scale), (0, 0, 0, 0))
+    ov_draw = ImageDraw.Draw(overlay)
+
+    # Draw in reverse order so #1 highest-volume curve renders cleanly on top
+    for idx, o in reversed(plotted):
+        color_hex = _series_color(o.label, idx, is_binary)
+        pts: list[tuple[float, float]] = []
+        for t, p in o.history:
+            px = (
+                plot_left
+                + ((t - t_min) / float(span)) * (plot_right - plot_left)
+            ) * scale
+            p_clamped = max(0.0, min(float(y_max), float(p)))
+            py = (
+                plot_bottom
+                - (p_clamped / float(y_max)) * (plot_bottom - plot_top)
+            ) * scale
+            pts.append((px, py))
+
+        if len(pts) < 2:
+            continue
+
+        if len(plotted) == 1:
+            poly_pts = pts + [
+                (pts[-1][0], float(plot_bottom * scale)),
+                (pts[0][0], float(plot_bottom * scale)),
+            ]
+            ov_draw.polygon(poly_pts, fill=_hex_to_rgba(color_hex, 34))
+
+        ov_draw.line(
+            pts,
+            fill=_hex_to_rgba(color_hex, 255),
+            width=4,
+            joint="curve",
+        )
+
+        end_x, end_y = pts[-1]
+        ov_draw.ellipse(
+            (end_x - 8, end_y - 8, end_x + 8, end_y + 8),
+            fill=_hex_to_rgba("#0d1526", 255),
+        )
+        ov_draw.ellipse(
+            (end_x - 6, end_y - 6, end_x + 6, end_y + 6),
+            fill=_hex_to_rgba(color_hex, 255),
+        )
+
+    overlay_1x = overlay.resize((w, chart_h), Image.Resampling.LANCZOS)
+    patch = img.crop((x, chart_top, x + w, chart_top + chart_h)).convert("RGBA")
+    composited = Image.alpha_composite(patch, overlay_1x).convert("RGB")
+    img.paste(composited, (x, chart_top))
+
+
 def render_polymarket_card_image(
     events: list[PolymarketEvent],
     query: str = "",
@@ -244,6 +489,9 @@ def render_polymarket_card_image(
     font_badge = _load_font(bold_path, 11)
     font_label = _load_font(font_path, 13)
     font_pct = _load_font(bold_path, 14)
+    font_legend = _load_font(font_path, 12)
+    font_legend_pct = _load_font(bold_path, 12)
+    font_axis = _load_font(font_path, 10)
     font_footer = _load_font(font_path, 11)
 
     width = 580
@@ -261,10 +509,12 @@ def render_polymarket_card_image(
     subtitle_line_h = _text_size(scratch_draw, "TestAg", font_subtitle)[1] + 3
     label_line_h = _text_size(scratch_draw, "测试Ag", font_label)[1] + 3
     bar_h = 8
+    chart_h = 164
 
     # Layout calculation pass
     header_h = 38
     y = pad_y + header_h + 12
+    any_chart = False
 
     card_layouts: list[dict[str, Any]] = []
     for ev in events:
@@ -286,33 +536,44 @@ def render_polymarket_card_image(
                 scratch_draw, ev.title, font_subtitle, card_inner_w
             )
 
+        has_chart = any(len(o.history) >= 2 for o in ev.outcomes)
+        is_binary = _is_binary_event(ev.outcomes)
+        if has_chart:
+            any_chart = True
+
         outcomes_layout: list[dict[str, Any]] = []
-        outcomes_h = 0
-        for idx, outcome in enumerate(ev.outcomes):
-            pct = max(0.0, min(100.0, outcome.probability))
-            pct_str = f"{pct:.1f}%"
-            pct_w = _text_size(scratch_draw, pct_str, font_pct)[0]
-            label_lines = _wrap_text(
-                scratch_draw,
-                outcome.label,
-                font_label,
-                max(150, card_inner_w - pct_w - 12),
-            )
-            block_h = len(label_lines) * label_line_h + 5 + bar_h
-            if idx > 0:
-                outcomes_h += 9
-            outcomes_h += block_h
-            outcomes_layout.append(
-                {
-                    "label_lines": label_lines,
-                    "pct": pct,
-                    "pct_str": pct_str,
-                    "block_h": block_h,
-                }
-            )
+        if has_chart:
+            num_rows = (len(ev.outcomes) + 1) // 2
+            outcomes_h = num_rows * 20 + 6 + chart_h
+        else:
+            outcomes_h = 0
+            for idx, outcome in enumerate(ev.outcomes):
+                pct = max(0.0, min(100.0, outcome.probability))
+                pct_str = f"{pct:.1f}%"
+                pct_w = _text_size(scratch_draw, pct_str, font_pct)[0]
+                label_lines = _wrap_text(
+                    scratch_draw,
+                    outcome.label,
+                    font_label,
+                    max(150, card_inner_w - pct_w - 12),
+                )
+                block_h = len(label_lines) * label_line_h + 5 + bar_h
+                if idx > 0:
+                    outcomes_h += 9
+                outcomes_h += block_h
+                outcomes_layout.append(
+                    {
+                        "label_lines": label_lines,
+                        "pct": pct,
+                        "pct_str": pct_str,
+                        "block_h": block_h,
+                    }
+                )
 
         title_block_h = max(24, len(title_lines) * title_line_h)
-        subtitle_block_h = (len(subtitle_lines) * subtitle_line_h + 3) if subtitle_lines else 0
+        subtitle_block_h = (
+            (len(subtitle_lines) * subtitle_line_h + 3) if subtitle_lines else 0
+        )
         card_h = (
             card_pad_y
             + title_block_h
@@ -332,6 +593,8 @@ def render_polymarket_card_image(
                 "title_block_h": title_block_h,
                 "subtitle_lines": subtitle_lines,
                 "subtitle_block_h": subtitle_block_h,
+                "has_chart": has_chart,
+                "is_binary": is_binary,
                 "outcomes": outcomes_layout,
             }
         )
@@ -345,7 +608,9 @@ def render_polymarket_card_image(
     draw = ImageDraw.Draw(img)
 
     # Header accent bar + title
-    draw.rounded_rectangle((pad_x, pad_y + 4, pad_x + 6, pad_y + 28), radius=3, fill="#6366f1")
+    draw.rounded_rectangle(
+        (pad_x, pad_y + 4, pad_x + 6, pad_y + 28), radius=3, fill="#6366f1"
+    )
     header_title = "事件概率一览"
     draw.text((pad_x + 16, pad_y), header_title, font=font_header, fill="#f8fafc")
 
@@ -354,7 +619,9 @@ def render_polymarket_card_image(
         q_max_w = max(140, inner_w - ht_w - 36)
         q_text = _ellipsize(draw, f"检索词：{query.strip()}", font_query, q_max_w)
         q_w, _ = _text_size(draw, q_text, font_query)
-        draw.text((width - pad_x - q_w, pad_y + 8), q_text, font=font_query, fill="#94a3b8")
+        draw.text(
+            (width - pad_x - q_w, pad_y + 8), q_text, font=font_query, fill="#94a3b8"
+        )
 
     draw.line(
         (pad_x, pad_y + header_h - 4, width - pad_x, pad_y + header_h - 4),
@@ -415,7 +682,7 @@ def render_polymarket_card_image(
                 text_color="#4ade80",
             )
 
-        # Title
+        # Title & subtitle
         cur_y = c_top + card_pad_y
         text_x = pad_x + card_pad_x
         for t_line in card["title_lines"]:
@@ -427,50 +694,82 @@ def render_polymarket_card_image(
             draw.text((text_x, cur_y), s_line, font=font_subtitle, fill="#64748b")
             cur_y += subtitle_line_h
 
-        cur_y = c_top + card_pad_y + card["title_block_h"] + card["subtitle_block_h"] + 10
+        cur_y = (
+            c_top + card_pad_y + card["title_block_h"] + card["subtitle_block_h"] + 10
+        )
 
-        # Outcomes & probability bars
-        for idx, o_layout in enumerate(card["outcomes"]):
-            if idx > 0:
-                cur_y += 9
-            pct = o_layout["pct"]
-            pct_str = o_layout["pct_str"]
-            color = _bar_color(pct)
-
-            pct_w, _ = _text_size(draw, pct_str, font_pct)
-            draw.text(
-                (width - pad_x - card_pad_x - pct_w, cur_y - 1),
-                pct_str,
-                font=font_pct,
-                fill=color,
+        if card["has_chart"]:
+            _render_line_chart_block(
+                img,
+                draw,
+                x=text_x,
+                y=cur_y,
+                w=card_inner_w,
+                chart_h=chart_h,
+                outcomes=ev.outcomes,
+                is_binary=card["is_binary"],
+                font_legend=font_legend,
+                font_legend_pct=font_legend_pct,
+                font_axis=font_axis,
             )
+        else:
+            # Fallback: horizontal probability bars
+            is_binary = card["is_binary"]
+            for idx, o_layout in enumerate(card["outcomes"]):
+                if idx > 0:
+                    cur_y += 9
+                pct = o_layout["pct"]
+                pct_str = o_layout["pct_str"]
+                outcome_obj = ev.outcomes[idx]
+                color = (
+                    _series_color(outcome_obj.label, idx, is_binary)
+                    if is_binary
+                    else _bar_color(pct)
+                )
 
-            for l_line in o_layout["label_lines"]:
-                draw.text((text_x, cur_y), l_line, font=font_label, fill="#cbd5e1")
-                cur_y += label_line_h
-
-            bar_top = cur_y + 3
-            bar_left = text_x
-            bar_right = width - pad_x - card_pad_x
-            draw.rounded_rectangle(
-                (bar_left, bar_top, bar_right, bar_top + bar_h),
-                radius=4,
-                fill="#1e293b",
-            )
-            if pct > 0:
-                fill_w = max(8, int(round((bar_right - bar_left) * (pct / 100.0))))
-                draw.rounded_rectangle(
-                    (bar_left, bar_top, min(bar_right, bar_left + fill_w), bar_top + bar_h),
-                    radius=4,
+                pct_w, _ = _text_size(draw, pct_str, font_pct)
+                draw.text(
+                    (width - pad_x - card_pad_x - pct_w, cur_y - 1),
+                    pct_str,
+                    font=font_pct,
                     fill=color,
                 )
-            cur_y = bar_top + bar_h
+
+                for l_line in o_layout["label_lines"]:
+                    draw.text((text_x, cur_y), l_line, font=font_label, fill="#cbd5e1")
+                    cur_y += label_line_h
+
+                bar_top = cur_y + 3
+                bar_left = text_x
+                bar_right = width - pad_x - card_pad_x
+                draw.rounded_rectangle(
+                    (bar_left, bar_top, bar_right, bar_top + bar_h),
+                    radius=4,
+                    fill="#1e293b",
+                )
+                if pct > 0:
+                    fill_w = max(
+                        8, int(round((bar_right - bar_left) * (pct / 100.0)))
+                    )
+                    draw.rounded_rectangle(
+                        (
+                            bar_left,
+                            bar_top,
+                            min(bar_right, bar_left + fill_w),
+                            bar_top + bar_h,
+                        ),
+                        radius=4,
+                        fill=color,
+                    )
+                cur_y = bar_top + bar_h
 
     # Footer
     footer_y = y + 2
-    right_note = "实时隐含概率"
+    right_note = "概率趋势 · 按成交量排序" if any_chart else "实时隐含概率"
     rn_w, _ = _text_size(draw, right_note, font_footer)
-    draw.text((width - pad_x - rn_w, footer_y), right_note, font=font_footer, fill="#64748b")
+    draw.text(
+        (width - pad_x - rn_w, footer_y), right_note, font=font_footer, fill="#64748b"
+    )
     if not translated:
         draw.text(
             (pad_x, footer_y + 18),

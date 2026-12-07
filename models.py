@@ -80,6 +80,9 @@ class PolymarketOutcome:
     label: str
     probability: float  # 0.0 ~ 100.0
     closed: bool = False
+    volume: float = 0.0
+    token_id: str = ""
+    history: list[tuple[int, float]] = field(default_factory=list)  # (unix_ts, prob_pct 0~100)
 
 
 @dataclass

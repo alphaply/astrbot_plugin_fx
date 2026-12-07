@@ -287,6 +287,9 @@ class PolymarketLLMHelper:
                     label=str(outcomes_zh[i]).strip() if use_outcomes_zh else o.label,
                     probability=o.probability,
                     closed=o.closed,
+                    volume=o.volume,
+                    token_id=o.token_id,
+                    history=list(o.history),
                 )
                 for i, o in enumerate(src_ev.outcomes)
             ]
@@ -307,4 +310,5 @@ class PolymarketLLMHelper:
 
         if not result:
             return events[:max_events], False
+        result.sort(key=lambda ev: ev.volume, reverse=True)
         return result, True

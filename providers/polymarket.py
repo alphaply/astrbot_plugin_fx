@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 from typing import Any
 
 import httpx
@@ -43,6 +45,7 @@ class PolymarketProvider:
     """Fetches and normalizes prediction market events from Polymarket Gamma API."""
 
     SEARCH_URL = "https://gamma-api.polymarket.com/public-search"
+    HISTORY_URL = "https://clob.polymarket.com/prices-history"
 
     def __init__(self, http_client: httpx.AsyncClient) -> None:
         self.http_client = http_client
@@ -111,32 +114,63 @@ class PolymarketProvider:
                 ).strip()
                 if not label:
                     continue
+                clob_tokens = _parse_json_list(m.get("clobTokenIds"))
+                token_id = (
+                    str(clob_tokens[yes_idx]).strip()
+                    if yes_idx < len(clob_tokens)
+                    else ""
+                )
+                raw_sub_vol = (
+                    m.get("volumeNum")
+                    if m.get("volumeNum") is not None
+                    else m.get("volume")
+                )
+                sub_volume = _to_float(raw_sub_vol, 0.0)
                 prob = _clamp_pct(_to_float(prices_raw[yes_idx], 0.0))
                 parsed_outcomes.append(
                     PolymarketOutcome(
                         label=label,
                         probability=prob,
                         closed=bool(m.get("closed", False)),
+                        volume=sub_volume,
+                        token_id=token_id,
                     )
                 )
-            parsed_outcomes.sort(key=lambda o: o.probability, reverse=True)
+            parsed_outcomes.sort(
+                key=lambda o: (o.volume, o.probability),
+                reverse=True,
+            )
             parsed_outcomes = parsed_outcomes[:max_outcomes]
         else:
             m = markets[0] if isinstance(markets[0], dict) else None
             if m is not None:
                 outcomes_raw = _parse_json_list(m.get("outcomes"))
                 prices_raw = _parse_json_list(m.get("outcomePrices"))
+                clob_tokens = _parse_json_list(m.get("clobTokenIds"))
+                raw_sub_vol = (
+                    m.get("volumeNum")
+                    if m.get("volumeNum") is not None
+                    else m.get("volume")
+                )
+                sub_volume = _to_float(raw_sub_vol, 0.0)
                 mkt_closed = bool(m.get("closed", False))
-                for name, price_val in zip(outcomes_raw, prices_raw):
+                for idx, (name, price_val) in enumerate(zip(outcomes_raw, prices_raw)):
                     label = str(name).strip()
                     if not label:
                         continue
+                    token_id = (
+                        str(clob_tokens[idx]).strip()
+                        if idx < len(clob_tokens)
+                        else ""
+                    )
                     prob = _clamp_pct(_to_float(price_val, 0.0))
                     parsed_outcomes.append(
                         PolymarketOutcome(
                             label=label,
                             probability=prob,
                             closed=mkt_closed,
+                            volume=sub_volume,
+                            token_id=token_id,
                         )
                     )
                 parsed_outcomes = parsed_outcomes[:max_outcomes]
@@ -212,8 +246,108 @@ class PolymarketProvider:
         if success_count == 0 and last_http_error is not None:
             raise last_http_error
 
-        active_events = [ev for ev in unique_events if not ev.closed]
+        active_events = sorted(
+            (ev for ev in unique_events if not ev.closed),
+            key=lambda ev: ev.volume,
+            reverse=True,
+        )
         if active_events:
             return active_events[:max_events]
-        closed_events = [ev for ev in unique_events if ev.closed]
+        closed_events = sorted(
+            (ev for ev in unique_events if ev.closed),
+            key=lambda ev: ev.volume,
+            reverse=True,
+        )
         return closed_events[:max_events]
+
+    async def fetch_price_history(
+        self,
+        token_id: str,
+        interval: str = "1m",
+        fidelity: int = 360,
+        max_points: int = 120,
+    ) -> list[tuple[int, float]]:
+        """Fetch historical implied probability points [(unix_ts, pct)] for a CLOB token."""
+        cleaned_id = str(token_id or "").strip()
+        if not cleaned_id:
+            return []
+
+        async def _query(iv: str) -> list[tuple[int, float]]:
+            resp = await self.http_client.get(
+                self.HISTORY_URL,
+                params={"market": cleaned_id, "interval": iv, "fidelity": fidelity},
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+            raw_hist = payload.get("history") if isinstance(payload, dict) else None
+            if not isinstance(raw_hist, list):
+                return []
+            by_ts: dict[int, float] = {}
+            for item in raw_hist:
+                if not isinstance(item, dict):
+                    continue
+                t_raw = item.get("t")
+                p_raw = item.get("p")
+                if t_raw is None or p_raw is None:
+                    continue
+                ts = int(float(t_raw))
+                by_ts[ts] = _clamp_pct(_to_float(p_raw, 0.0))
+            return sorted(by_ts.items(), key=lambda pair: pair[0])
+
+        try:
+            points = await _query(interval)
+            if len(points) < 2 and interval != "max":
+                max_points_hist = await _query("max")
+                if len(max_points_hist) > len(points):
+                    points = max_points_hist
+        except (httpx.HTTPError, ValueError, TypeError):
+            return []
+
+        if max_points >= 2 and len(points) > max_points:
+            step = (len(points) - 1) / float(max_points - 1)
+            sampled = [points[int(round(i * step))] for i in range(max_points - 1)]
+            sampled.append(points[-1])
+            points = sampled
+        return points
+
+    async def populate_price_history(
+        self,
+        events: list[PolymarketEvent],
+        max_concurrency: int = 8,
+    ) -> None:
+        """Populate outcome history curves concurrently for all outcomes with a token_id."""
+        sem = asyncio.Semaphore(max(1, max_concurrency))
+        targets = [
+            outcome
+            for ev in events
+            for outcome in ev.outcomes
+            if outcome.token_id and not outcome.history
+        ]
+
+        async def _load_one(outcome) -> None:
+            async with sem:
+                outcome.history = await self.fetch_price_history(outcome.token_id)
+
+        if targets:
+            await asyncio.gather(*(_load_one(o) for o in targets))
+
+        # Complementary fallback for 2-outcome binary markets (e.g. Yes/No or 是/否)
+        for ev in events:
+            if len(ev.outcomes) == 2:
+                o0, o1 = ev.outcomes[0], ev.outcomes[1]
+                if abs(o0.probability + o1.probability - 100.0) <= 2.5:
+                    if len(o0.history) >= 2 and len(o1.history) < 2:
+                        o1.history = [
+                            (t, _clamp_pct((100.0 - p) / 100.0)) for t, p in o0.history
+                        ]
+                    elif len(o1.history) >= 2 and len(o0.history) < 2:
+                        o0.history = [
+                            (t, _clamp_pct((100.0 - p) / 100.0)) for t, p in o1.history
+                        ]
+
+            for outcome in ev.outcomes:
+                if len(outcome.history) >= 2:
+                    cur_pct = round(max(0.0, min(100.0, outcome.probability)), 1)
+                    if abs(outcome.history[-1][1] - cur_pct) >= 0.2:
+                        next_ts = max(outcome.history[-1][0] + 60, int(time.time()))
+                        outcome.history.append((next_ts, cur_pct))
