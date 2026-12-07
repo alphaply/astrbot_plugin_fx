@@ -151,8 +151,96 @@ def parse_contract_intent(raw: str) -> tuple[str, bool]:
     return text, is_perp
 
 
+def _split_rule_targets(raw_targets: str) -> list[str]:
+    """Split a rule's target string into tokens, merging standalone contract modifiers."""
+    parts = [p for p in re.split(r"[\s,，、;；]+", raw_targets.strip()) if p]
+    tokens: list[str] = []
+    i = 0
+    while i < len(parts):
+        cur = parts[i]
+        if cur.lower() in _STANDALONE_MODIFIERS and i + 1 < len(parts):
+            tokens.append(f"{parts[i + 1]}合约")
+            i += 2
+            continue
+        if i + 1 < len(parts) and parts[i + 1].lower() in _STANDALONE_MODIFIERS:
+            tokens.append(f"{cur}合约")
+            i += 2
+            continue
+        tokens.append(cur)
+        i += 1
+    return tokens
+
+
+_STANDALONE_MODIFIERS = {"合约", "永续", "永续合约", "perp", "swap"}
+_RULE_SEP_RE = re.compile(r"\s*(?:=|＝|:|：)\s*", re.ASCII)
+
+
+def _normalize_rule_key(key: str) -> str:
+    return " ".join(key.strip().lower().split())
+
+
+def parse_custom_target_rules(raw_rules: Any) -> dict[str, list[str]]:
+    """Parse configured custom rule strings or dict into {normalized_key: [targets...]}."""
+    parsed: dict[str, list[str]] = {}
+    if not raw_rules:
+        return parsed
+
+    if isinstance(raw_rules, dict):
+        items = raw_rules.items()
+        for raw_k, raw_v in items:
+            if not isinstance(raw_k, str):
+                continue
+            if isinstance(raw_v, (list, tuple)):
+                targets = [str(x).strip() for x in raw_v if str(x).strip()]
+            elif isinstance(raw_v, str):
+                targets = _split_rule_targets(raw_v)
+            else:
+                continue
+            if not targets:
+                continue
+            for alias in raw_k.split("|"):
+                norm_key = _normalize_rule_key(alias)
+                if norm_key:
+                    parsed[norm_key] = targets
+        return parsed
+
+    if isinstance(raw_rules, (list, tuple)):
+        for entry in raw_rules:
+            if not isinstance(entry, str):
+                continue
+            text = entry.strip()
+            if not text:
+                continue
+            match = _RULE_SEP_RE.search(text)
+            if not match:
+                continue
+            lhs = text[: match.start()].strip()
+            rhs = text[match.end() :].strip()
+            targets = _split_rule_targets(rhs)
+            if not lhs or not targets:
+                continue
+            for alias in lhs.split("|"):
+                norm_key = _normalize_rule_key(alias)
+                if norm_key:
+                    parsed[norm_key] = targets
+    return parsed
+
+
+def dedupe_quotes(quotes: list[QuoteResult]) -> list[QuoteResult]:
+    """Deduplicate quotes by (market, upper symbol, contract_type) preserving order."""
+    deduped: list[QuoteResult] = []
+    seen: set[tuple[str, str, str]] = set()
+    for quote in quotes:
+        key = (quote.market, quote.symbol.upper(), quote.contract_type)
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(quote)
+    return deduped
+
+
 class MarketRouter:
-    """Routes user queries across crypto, equity/index, and optional LLM fallback."""
+    """Routes user queries across custom rules, crypto, equity/index, and optional LLM fallback."""
 
     def __init__(
         self,
@@ -160,10 +248,88 @@ class MarketRouter:
         equity: EquityProvider,
         *,
         max_concurrency: int = 6,
+        custom_rules: Any = None,
     ) -> None:
         self.crypto = crypto
         self.equity = equity
         self.max_concurrency = max(1, int(max_concurrency))
+        self.custom_rules: dict[str, list[str]] = parse_custom_target_rules(custom_rules)
+
+    def set_custom_rules(self, raw_rules: Any) -> None:
+        """Reload parsed custom target rules from plugin configuration."""
+        self.custom_rules = parse_custom_target_rules(raw_rules)
+
+    def expand_rule_targets(
+        self,
+        raw_key: str,
+        *,
+        _visited: set[str] | None = None,
+    ) -> list[str] | None:
+        """Expand a custom rule alias into deduplicated target strings, or None if unmatched."""
+        key = _normalize_rule_key(raw_key)
+        if not key or key not in self.custom_rules:
+            return None
+
+        visited = set(_visited or ())
+        visited.add(key)
+
+        raw_expanded: list[str] = []
+        for target in self.custom_rules[key]:
+            sub_key = _normalize_rule_key(target)
+            if sub_key in self.custom_rules:
+                if sub_key in visited:
+                    continue
+                nested = self.expand_rule_targets(sub_key, _visited=visited) or []
+                raw_expanded.extend(nested)
+            else:
+                raw_expanded.append(target)
+
+        deduped: list[str] = []
+        seen: set[str] = set()
+        for item in raw_expanded:
+            norm = _normalize_rule_key(item)
+            if not norm or norm in seen:
+                continue
+            seen.add(norm)
+            deduped.append(item)
+        return deduped
+
+    def expand_tokens(self, tokens: list[str]) -> list[str]:
+        """Expand matching custom rules (including multi-word rule names) and deduplicate tokens."""
+        if not tokens:
+            return []
+
+        expanded: list[str] = []
+        seen: set[str] = set()
+
+        def _append(tok: str) -> None:
+            norm = _normalize_rule_key(tok)
+            if norm and norm not in seen:
+                seen.add(norm)
+                expanded.append(tok)
+
+        i = 0
+        n = len(tokens)
+        while i < n:
+            matched_targets: list[str] | None = None
+            matched_end = i + 1
+            if self.custom_rules:
+                for j in range(n, i, -1):
+                    phrase = " ".join(tokens[i:j])
+                    candidate = self.expand_rule_targets(phrase)
+                    if candidate is not None:
+                        matched_targets = candidate
+                        matched_end = j
+                        break
+            if matched_targets is not None:
+                for target in matched_targets:
+                    _append(target)
+                i = matched_end
+            else:
+                _append(tokens[i])
+                i += 1
+
+        return expanded
 
     async def _run_queue(
         self,
@@ -230,6 +396,29 @@ class MarketRouter:
         clean_q, is_perp = parse_contract_intent(q)
         if not clean_q:
             return []
+
+        # 0. Deterministic custom rules (highest priority, before mechanical & LLM)
+        rule_targets = self.expand_rule_targets(q)
+        rule_perp = False
+        if rule_targets is None and is_perp:
+            rule_targets = self.expand_rule_targets(clean_q)
+            rule_perp = rule_targets is not None
+
+        if rule_targets is not None:
+            query_targets = [
+                f"{t}合约" if (rule_perp and not parse_contract_intent(t)[1]) else t
+                for t in rule_targets
+            ]
+
+            async def _fetch_rule_target(target_q: str) -> list[QuoteResult]:
+                return await self.query_multi(target_q, llm_resolver=llm_resolver)
+
+            fetched_lists = await self._run_queue(query_targets, _fetch_rule_target)
+            combined: list[QuoteResult] = []
+            for item in fetched_lists:
+                if isinstance(item, list):
+                    combined.extend(item)
+            return dedupe_quotes(combined)
 
         # 1. Mechanical lookup (aliases + heuristic market routing)
         result = await self._mechanical_lookup(clean_q, is_perp=is_perp)

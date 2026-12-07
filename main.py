@@ -24,7 +24,13 @@ from .llm_resolver import (
 )
 from .models import PolymarketEvent, QuoteResult, WatchlistItem
 from .polymarket_card import ensure_cjk_font, render_polymarket_card_image
-from .providers import CryptoProvider, EquityProvider, MarketRouter, PolymarketProvider
+from .providers import (
+    CryptoProvider,
+    EquityProvider,
+    MarketRouter,
+    PolymarketProvider,
+    dedupe_quotes,
+)
 from .storage import WatchlistStorage
 
 _ADD_VERBS = {"添加", "加入", "新增", "add", "+"}
@@ -118,6 +124,7 @@ class FxMarketPlugin(Star):
             self.crypto_provider,
             self.equity_provider,
             max_concurrency=query_concurrency,
+            custom_rules=self._get_custom_rules(),
         )
         self.polymarket_provider = PolymarketProvider(poly_client)
         self._poly_font_paths: tuple[str | None, str | None] | None = None
@@ -196,6 +203,9 @@ class FxMarketPlugin(Star):
         if not provider_id:
             return None
         return LLMTargetResolver(self.context, provider_id)
+
+    def _get_custom_rules(self):
+        return self.config.get("custom_target_rules") or []
 
     def _get_polymarket_keyword(self) -> str:
         kw = str(self.config.get("polymarket_keyword") or "poly").strip()
@@ -560,12 +570,14 @@ class FxMarketPlugin(Star):
         )
 
     async def _handle_add(self, event: AstrMessageEvent, raw_targets: str) -> str:
+        self.router.set_custom_rules(self._get_custom_rules())
         tokens = split_target_tokens(raw_targets)
-        if not tokens:
+        expanded_tokens = self.router.expand_tokens(tokens)
+        if not expanded_tokens:
             return "未识别到需要添加的标的。"
 
         llm_resolver = self._get_llm_resolver()
-        results = await self.router.query_many_queries(tokens, llm_resolver=llm_resolver)
+        results = await self.router.query_many_queries(expanded_tokens, llm_resolver=llm_resolver)
 
         valid_items: list[WatchlistItem] = []
         downgraded: list[str] = []
@@ -580,8 +592,8 @@ class FxMarketPlugin(Star):
             else:
                 failed.append(tok)
 
-        # If splitting failed (e.g. multi-word phrase), try whole phrase with LLM
-        if not valid_items and len(tokens) > 1:
+        # If splitting failed (e.g. multi-word phrase), try whole phrase with rules/LLM
+        if not valid_items and len(expanded_tokens) > 1:
             whole_quotes = await self.router.query_multi(raw_targets.strip(), llm_resolver=llm_resolver)
             if whole_quotes:
                 valid_items = [q.to_watchlist_item() for q in whole_quotes]
@@ -633,11 +645,13 @@ class FxMarketPlugin(Star):
         return "\n".join(lines) if lines else "自选清单无变化。"
 
     async def _handle_query(self, raw_args: str) -> str:
+        self.router.set_custom_rules(self._get_custom_rules())
         llm_resolver = self._get_llm_resolver()
         tokens = split_target_tokens(raw_args)
+        expanded_tokens = self.router.expand_tokens(tokens)
 
-        if len(tokens) > 1:
-            results = await self.router.query_many_queries(tokens, llm_resolver=llm_resolver)
+        if len(expanded_tokens) > 1:
+            results = await self.router.query_many_queries(expanded_tokens, llm_resolver=llm_resolver)
             quotes: list[QuoteResult] = []
             errors: list[str] = []
             for tok, res in results:
@@ -645,6 +659,7 @@ class FxMarketPlugin(Star):
                     quotes.extend(res)
                 else:
                     errors.append(tok)
+            quotes = dedupe_quotes(quotes)
             if quotes:
                 return format_quote_list(
                     quotes,
@@ -655,7 +670,9 @@ class FxMarketPlugin(Star):
                     title="实时行情",
                     icon_style=self._get_icon_style(),
                 )
-            whole_quotes = await self.router.query_multi(raw_args.strip(), llm_resolver=llm_resolver)
+            whole_quotes = dedupe_quotes(
+                await self.router.query_multi(raw_args.strip(), llm_resolver=llm_resolver)
+            )
             if whole_quotes:
                 return format_quote_list(
                     whole_quotes,
@@ -667,9 +684,11 @@ class FxMarketPlugin(Star):
                 )
             return f"未查到标的「{raw_args.strip()}」的行情信息。"
 
-        quotes = await self.router.query_multi(
-            tokens[0] if tokens else raw_args,
-            llm_resolver=llm_resolver,
+        quotes = dedupe_quotes(
+            await self.router.query_multi(
+                expanded_tokens[0] if expanded_tokens else raw_args,
+                llm_resolver=llm_resolver,
+            )
         )
         if not quotes:
             return f"未查到标的「{raw_args.strip()}」的行情信息。"
@@ -737,7 +756,7 @@ class FxMarketPlugin(Star):
                 f"| `{kw} 移除 <标的...>` | 批量移出自选 | `{kw} 移除 BTC` |\n"
                 f"| `{poly_kw} <事件>` | 检索事件概率并生成概率卡片 | `{poly_kw} DeepSeek模型flash发布时间` |\n"
                 f"| `{kw} 帮助` | 查看帮助说明（支持 `{kw} help`） | `{kw} 帮助` |\n\n"
-                f"> 💡 AI 辅助：配置 LLM Provider 后，支持「`{kw} 数字黄金`」「`{poly_kw} 美联储降息`」等模糊/中文检索与翻译"
+                f"> 💡 AI 与规则组合：可在配置中设定自定义规则组合（如「`{kw} 群主的持仓`」，优先级高于 LLM），并支持「`{kw} 数字黄金`」「`{poly_kw} 美联储降息`」等模糊/中文检索与翻译"
             )
         return (
             f"📈 行情助手指令说明（当前前缀：{kw}）\n"
@@ -748,5 +767,5 @@ class FxMarketPlugin(Star):
             f"• {kw} 移除 <标的1> <标的2>... — 批量移出自选\n"
             f"• {poly_kw} <事件> — 检索事件概率并生成概率卡片（如 {poly_kw} DeepSeek模型flash发布时间）\n"
             f"• {kw} 帮助 — 查看本帮助说明（支持 {kw} help）\n"
-            f"• AI 辅助：配置 LLM Provider 后，支持「{kw} 数字黄金」「{poly_kw} 美联储降息」等模糊/中文检索与翻译"
+            f"• AI 与规则组合：支持配置自定义规则组合（如「{kw} 群主的持仓」，优先级高于 LLM），以及「{kw} 数字黄金」「{poly_kw} 美联储降息」等模糊/中文检索与翻译"
         )

@@ -18,6 +18,12 @@
     "_special": "select_provider",
     "hint": "选择用于模糊行情标的识别，以及 Polymarket 中文关键词提取与盘口翻译的大模型提供商；留空则使用机械/原文处理"
   },
+  "custom_target_rules": {
+    "description": "自定义规则标的 / 投资组合（优先级高于 LLM）",
+    "type": "list",
+    "default": [],
+    "hint": "每条规则格式为「指令名 = 标的1, 标的2, ...」，支持用 | 设置多个触发别名（如：群主的持仓|群主持仓 = BTC, ETH, NVDA, 标普500）。百分百精确命中，支持与其它标的同时查询并自动去重（如：fx 群主的持仓 BDC）"
+  },
   "default_watchlist": {
     "description": "新用户默认自选清单",
     "type": "list",
