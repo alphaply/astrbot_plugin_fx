@@ -45,7 +45,7 @@ class PolymarketProvider:
     """Fetches and normalizes prediction market events from Polymarket Gamma API."""
 
     SEARCH_URL = "https://gamma-api.polymarket.com/public-search"
-    HISTORY_URL = "https://clob.polymarket.com/prices-history"
+    HISTORY_URL = "https://data-api.polymarket.com/v2/prices-history"
 
     def __init__(self, http_client: httpx.AsyncClient) -> None:
         self.http_client = http_client
@@ -272,22 +272,32 @@ class PolymarketProvider:
         if not cleaned_id:
             return []
 
-        async def _query(iv: str) -> list[tuple[int, float]]:
-            resp = await self.http_client.get(
-                self.HISTORY_URL,
-                params={"market": cleaned_id, "interval": iv, "fidelity": fidelity},
-            )
+        bucket_seconds = int(fidelity) * 60 if fidelity and fidelity > 0 else 0
+
+        async def _query(iv: str, use_bucket: bool = True) -> list[tuple[int, float]]:
+            params: dict[str, Any] = {"token_id": cleaned_id, "interval": iv}
+            if use_bucket and bucket_seconds > 0:
+                params["bucket_seconds"] = bucket_seconds
+            resp = await self.http_client.get(self.HISTORY_URL, params=params)
             resp.raise_for_status()
             payload = resp.json()
-            raw_hist = payload.get("history") if isinstance(payload, dict) else None
+            if not isinstance(payload, dict):
+                return []
+            raw_hist = payload.get("data")
+            if not isinstance(raw_hist, list):
+                raw_hist = payload.get("history")
             if not isinstance(raw_hist, list):
                 return []
             by_ts: dict[int, float] = {}
             for item in raw_hist:
                 if not isinstance(item, dict):
                     continue
-                t_raw = item.get("t")
-                p_raw = item.get("p")
+                t_raw = item.get("timestamp")
+                if t_raw is None:
+                    t_raw = item.get("t")
+                p_raw = item.get("price")
+                if p_raw is None:
+                    p_raw = item.get("p")
                 if t_raw is None or p_raw is None:
                     continue
                 ts = int(float(t_raw))
@@ -295,11 +305,15 @@ class PolymarketProvider:
             return sorted(by_ts.items(), key=lambda pair: pair[0])
 
         try:
-            points = await _query(interval)
+            points = await _query(interval, use_bucket=True)
             if len(points) < 2 and interval != "max":
-                max_points_hist = await _query("max")
+                max_points_hist = await _query("max", use_bucket=True)
                 if len(max_points_hist) > len(points):
                     points = max_points_hist
+            if len(points) < 2 and bucket_seconds > 0:
+                raw_hist = await _query("max", use_bucket=False)
+                if len(raw_hist) > len(points):
+                    points = raw_hist
         except (httpx.HTTPError, ValueError, TypeError):
             return []
 
@@ -349,5 +363,8 @@ class PolymarketProvider:
                 if len(outcome.history) >= 2:
                     cur_pct = round(max(0.0, min(100.0, outcome.probability)), 1)
                     if abs(outcome.history[-1][1] - cur_pct) >= 0.2:
-                        next_ts = max(outcome.history[-1][0] + 60, int(time.time()))
+                        if ev.closed or outcome.closed:
+                            next_ts = outcome.history[-1][0] + 60
+                        else:
+                            next_ts = max(outcome.history[-1][0] + 60, int(time.time()))
                         outcome.history.append((next_ts, cur_pct))

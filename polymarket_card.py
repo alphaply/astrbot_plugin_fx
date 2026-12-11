@@ -62,13 +62,46 @@ _FONT_DOWNLOAD_URLS = (
 
 _POSITIVE_LABELS = {"yes", "是", "up", "涨", "上涨", "高于", "支持", "通过"}
 _NEGATIVE_LABELS = {"no", "否", "down", "跌", "下跌", "低于", "反对", "不通过"}
+
+# Refined obsidian-slate dark palette for crisp legibility on mobile & desktop
+_THEME_BG = "#0b0f17"
+_THEME_CARD_BG = "#131924"
+_THEME_CARD_BORDER = "#242e40"
+_THEME_CHART_BG = "#0d121b"
+_THEME_CHART_BORDER = "#1f293b"
+_THEME_DIVIDER = "#1e2738"
+_THEME_GRID = "#1c2536"
+_THEME_GRID_BASE = "#2a374e"
+_THEME_ACCENT = "#3b82f6"
+
+_THEME_TEXT_PRIMARY = "#f8fafc"
+_THEME_TEXT_LABEL = "#dce4f0"
+_THEME_TEXT_MUTED = "#8b9ab0"
+_THEME_TEXT_SUBTLE = "#7c8ca3"
+
+_THEME_BADGE_ACTIVE_BG = "#0e2922"
+_THEME_BADGE_ACTIVE_BORDER = "#1c5443"
+_THEME_BADGE_ACTIVE_TEXT = "#34d399"
+
+_THEME_BADGE_CLOSED_BG = "#1b2230"
+_THEME_BADGE_CLOSED_BORDER = "#313c52"
+_THEME_BADGE_CLOSED_TEXT = "#a3b1c6"
+
+_THEME_BADGE_VOL_BG = "#132238"
+_THEME_BADGE_VOL_BORDER = "#24436b"
+_THEME_BADGE_VOL_TEXT = "#93c5fd"
+
+_THEME_BAR_TRACK = "#1b2434"
+_THEME_POS = "#34d399"
+_THEME_NEG = "#fb7185"
+
 _SERIES_PALETTE = (
-    "#38bdf8",
-    "#f59e0b",
-    "#a855f7",
-    "#22c55e",
-    "#f43f5e",
-    "#06b6d4",
+    "#38bdf8",  # Sky Azure
+    "#fbbf24",  # Warm Amber
+    "#34d399",  # Mint Emerald
+    "#c084fc",  # Soft Orchid
+    "#fb7185",  # Coral Rose
+    "#2dd4bf",  # Bright Teal
 )
 _UTC8 = timezone(timedelta(hours=8))
 
@@ -200,10 +233,10 @@ def _ellipsize(
 
 def _bar_color(probability: float) -> str:
     if probability >= 50.0:
-        return "#22c55e"
+        return _THEME_POS
     if probability >= 20.0:
         return "#38bdf8"
-    return "#94a3b8"
+    return _THEME_TEXT_MUTED
 
 
 def _is_binary_event(outcomes: list[PolymarketOutcome]) -> bool:
@@ -220,13 +253,13 @@ def _is_binary_event(outcomes: list[PolymarketOutcome]) -> bool:
 def _series_color(label: str, index: int, is_binary: bool) -> str:
     norm = label.strip().lower()
     if norm in _POSITIVE_LABELS:
-        return "#22c55e"
+        return _THEME_POS
     if norm in _NEGATIVE_LABELS:
-        return "#f43f5e"
+        return _THEME_NEG
     if is_binary and index == 0:
-        return "#22c55e"
+        return _THEME_POS
     if is_binary and index == 1:
-        return "#f43f5e"
+        return _THEME_NEG
     return _SERIES_PALETTE[index % len(_SERIES_PALETTE)]
 
 
@@ -283,8 +316,10 @@ def _draw_pill(
     outline: str,
     text_color: str,
 ) -> int:
-    tw, th = _text_size(draw, text, font)
-    pad_x = 11
+    bbox = draw.textbbox((0, 0), text or " ", font=font)
+    tw = int(bbox[2] - bbox[0])
+    th = int(bbox[3] - bbox[1])
+    pad_x = 10
     pad_y = 5
     pill_w = tw + pad_x * 2
     pill_h = th + pad_y * 2
@@ -296,7 +331,9 @@ def _draw_pill(
         outline=outline,
         width=1,
     )
-    draw.text((left_x + pad_x, top_y + pad_y - 1), text, font=font, fill=text_color)
+    text_x = left_x + pad_x - int(bbox[0])
+    text_y = top_y + (pill_h - th) // 2 - int(bbox[1])
+    draw.text((text_x, text_y), text, font=font, fill=text_color)
     return left_x
 
 
@@ -315,9 +352,9 @@ def _render_line_chart_block(
     font_axis: ImageFont.FreeTypeFont,
 ) -> None:
     """Render legend + Polymarket-style multi-series probability trend line chart."""
-    col_gap = 12
+    col_gap = 14
     col_w = (w - col_gap) // 2
-    row_h = 20
+    row_h = 21
     num_rows = (len(outcomes) + 1) // 2
 
     # 1. Legend (2-column compact grid, ordered by volume descending)
@@ -328,10 +365,10 @@ def _render_line_chart_block(
         cell_y = y + row * row_h
         color = _series_color(outcome.label, idx, is_binary)
 
-        dot_cx = cell_x + 5
-        dot_cy = cell_y + 9
-        draw.ellipse(
-            (dot_cx - 4, dot_cy - 4, dot_cx + 4, dot_cy + 4),
+        # Crisp vertical color indicator bar (avoids 1x circle aliasing)
+        draw.rounded_rectangle(
+            (cell_x + 1, cell_y + 4, cell_x + 5, cell_y + 15),
+            radius=2,
             fill=color,
         )
 
@@ -345,23 +382,30 @@ def _render_line_chart_block(
         vol_tag = "" if is_binary else format_volume(outcome.volume)
         if vol_tag:
             vol_w, _ = _text_size(draw, vol_tag, font_axis)
-            vol_x = pct_x - vol_w - 5
-            draw.text((vol_x, cell_y + 3), vol_tag, font=font_axis, fill="#64748b")
-            right_reserved += vol_w + 6
+            vol_x = pct_x - vol_w - 6
+            draw.text(
+                (vol_x, cell_y + 3), vol_tag, font=font_axis, fill=_THEME_TEXT_SUBTLE
+            )
+            right_reserved += vol_w + 8
 
-        label_x = cell_x + 14
-        label_max_w = max(48, col_w - 14 - right_reserved)
+        label_x = cell_x + 11
+        label_max_w = max(48, col_w - 11 - right_reserved)
         label_text = _ellipsize(draw, outcome.label, font_legend, label_max_w)
-        draw.text((label_x, cell_y + 1), label_text, font=font_legend, fill="#e2e8f0")
+        draw.text(
+            (label_x, cell_y + 1),
+            label_text,
+            font=font_legend,
+            fill=_THEME_TEXT_LABEL,
+        )
 
-    chart_top = y + num_rows * row_h + 6
+    chart_top = y + num_rows * row_h + 7
 
     # 2. Recessed chart box
     draw.rounded_rectangle(
         (x, chart_top, x + w, chart_top + chart_h),
         radius=10,
-        fill="#0d1526",
-        outline="#1e293b",
+        fill=_THEME_CHART_BG,
+        outline=_THEME_CHART_BORDER,
         width=1,
     )
 
@@ -380,14 +424,23 @@ def _render_line_chart_block(
     # Y-axis dashed gridlines + right labels
     for frac in (0.0, 0.25, 0.5, 0.75, 1.0):
         gy = int(round(chart_top + plot_bottom - frac * (plot_bottom - plot_top)))
-        _draw_dashed_hline(draw, x + plot_left, x + plot_right, gy, fill="#1e293b")
+        if frac == 0.0:
+            draw.line(
+                (x + plot_left, gy, x + plot_right, gy),
+                fill=_THEME_GRID_BASE,
+                width=1,
+            )
+        else:
+            _draw_dashed_hline(
+                draw, x + plot_left, x + plot_right, gy, fill=_THEME_GRID
+            )
         tick_label = f"{int(round(y_max * frac))}%"
         tw, th = _text_size(draw, tick_label, font_axis)
         draw.text(
             (x + w - 6 - tw, gy - th // 2 - 1),
             tick_label,
             font=font_axis,
-            fill="#64748b",
+            fill=_THEME_TEXT_MUTED,
         )
 
     # X-axis timestamps
@@ -408,10 +461,10 @@ def _render_line_chart_block(
             (clamped_x, chart_top + plot_bottom + 6),
             t_str,
             font=font_axis,
-            fill="#64748b",
+            fill=_THEME_TEXT_MUTED,
         )
 
-    # 3. 2x supersampled anti-aliased lines + endpoint markers
+    # 3. 2x supersampled anti-aliased lines + soft area tint + glowing endpoints
     scale = 2
     overlay = Image.new("RGBA", (w * scale, chart_h * scale), (0, 0, 0, 0))
     ov_draw = ImageDraw.Draw(overlay)
@@ -440,22 +493,27 @@ def _render_line_chart_block(
                 (pts[-1][0], float(plot_bottom * scale)),
                 (pts[0][0], float(plot_bottom * scale)),
             ]
-            ov_draw.polygon(poly_pts, fill=_hex_to_rgba(color_hex, 34))
+            ov_draw.polygon(poly_pts, fill=_hex_to_rgba(color_hex, 30))
 
+        stroke_w = 5 if idx == 0 else 4
         ov_draw.line(
             pts,
             fill=_hex_to_rgba(color_hex, 255),
-            width=4,
+            width=stroke_w,
             joint="curve",
         )
 
         end_x, end_y = pts[-1]
         ov_draw.ellipse(
-            (end_x - 8, end_y - 8, end_x + 8, end_y + 8),
-            fill=_hex_to_rgba("#0d1526", 255),
+            (end_x - 10, end_y - 10, end_x + 10, end_y + 10),
+            fill=_hex_to_rgba(color_hex, 56),
         )
         ov_draw.ellipse(
-            (end_x - 6, end_y - 6, end_x + 6, end_y + 6),
+            (end_x - 7, end_y - 7, end_x + 7, end_y + 7),
+            fill=_hex_to_rgba(_THEME_CHART_BG, 255),
+        )
+        ov_draw.ellipse(
+            (end_x - 5, end_y - 5, end_x + 5, end_y + 5),
             fill=_hex_to_rgba(color_hex, 255),
         )
 
@@ -502,7 +560,7 @@ def render_polymarket_card_image(
     card_pad_y = 14
     card_inner_w = inner_w - card_pad_x * 2
 
-    scratch_img = Image.new("RGB", (width, 100), "#0b1120")
+    scratch_img = Image.new("RGB", (width, 100), _THEME_BG)
     scratch_draw = ImageDraw.Draw(scratch_img)
 
     title_line_h = _text_size(scratch_draw, "测试Ag", font_title)[1] + 5
@@ -522,9 +580,9 @@ def render_polymarket_card_image(
         vol_str = format_volume(ev.volume)
         vol_text = f"成交量 {vol_str}" if vol_str else ""
 
-        badges_w = _text_size(scratch_draw, status_text, font_badge)[0] + 22
+        badges_w = _text_size(scratch_draw, status_text, font_badge)[0] + 20
         if vol_text:
-            badges_w += _text_size(scratch_draw, vol_text, font_badge)[0] + 28
+            badges_w += _text_size(scratch_draw, vol_text, font_badge)[0] + 26
 
         title_max_w = max(180, card_inner_w - badges_w - 12)
         primary_title = ev.translated_title or ev.title
@@ -544,7 +602,7 @@ def render_polymarket_card_image(
         outcomes_layout: list[dict[str, Any]] = []
         if has_chart:
             num_rows = (len(ev.outcomes) + 1) // 2
-            outcomes_h = num_rows * 20 + 6 + chart_h
+            outcomes_h = num_rows * 21 + 7 + chart_h
         else:
             outcomes_h = 0
             for idx, outcome in enumerate(ev.outcomes):
@@ -604,15 +662,20 @@ def render_polymarket_card_image(
     total_h = y + footer_h + pad_y - 4
 
     # Render pass
-    img = Image.new("RGB", (width, total_h), "#0b1120")
+    img = Image.new("RGB", (width, total_h), _THEME_BG)
     draw = ImageDraw.Draw(img)
 
     # Header accent bar + title
     draw.rounded_rectangle(
-        (pad_x, pad_y + 4, pad_x + 6, pad_y + 28), radius=3, fill="#6366f1"
+        (pad_x, pad_y + 4, pad_x + 5, pad_y + 28), radius=2, fill=_THEME_ACCENT
     )
     header_title = "事件概率一览"
-    draw.text((pad_x + 16, pad_y), header_title, font=font_header, fill="#f8fafc")
+    draw.text(
+        (pad_x + 15, pad_y),
+        header_title,
+        font=font_header,
+        fill=_THEME_TEXT_PRIMARY,
+    )
 
     if query.strip():
         ht_w = _text_size(draw, header_title, font_header)[0]
@@ -620,12 +683,15 @@ def render_polymarket_card_image(
         q_text = _ellipsize(draw, f"检索词：{query.strip()}", font_query, q_max_w)
         q_w, _ = _text_size(draw, q_text, font_query)
         draw.text(
-            (width - pad_x - q_w, pad_y + 8), q_text, font=font_query, fill="#94a3b8"
+            (width - pad_x - q_w, pad_y + 8),
+            q_text,
+            font=font_query,
+            fill=_THEME_TEXT_MUTED,
         )
 
     draw.line(
         (pad_x, pad_y + header_h - 4, width - pad_x, pad_y + header_h - 4),
-        fill="#1e293b",
+        fill=_THEME_DIVIDER,
         width=1,
     )
 
@@ -637,14 +703,14 @@ def render_polymarket_card_image(
         draw.rounded_rectangle(
             (pad_x, c_top, width - pad_x, c_bottom),
             radius=16,
-            fill="#131c31",
-            outline="#24324d",
+            fill=_THEME_CARD_BG,
+            outline=_THEME_CARD_BORDER,
             width=1,
         )
 
         # Badges on top-right
         cur_right = width - pad_x - card_pad_x
-        badge_y = c_top + card_pad_y + 2
+        badge_y = c_top + card_pad_y + 1
         if card["vol_text"]:
             cur_right = (
                 _draw_pill(
@@ -653,9 +719,9 @@ def render_polymarket_card_image(
                     badge_y,
                     card["vol_text"],
                     font_badge,
-                    fill="#122842",
-                    outline="#234e78",
-                    text_color="#7dd3fc",
+                    fill=_THEME_BADGE_VOL_BG,
+                    outline=_THEME_BADGE_VOL_BORDER,
+                    text_color=_THEME_BADGE_VOL_TEXT,
                 )
                 - 8
             )
@@ -666,9 +732,9 @@ def render_polymarket_card_image(
                 badge_y,
                 card["status_text"],
                 font_badge,
-                fill="#1e293b",
-                outline="#334155",
-                text_color="#cbd5e1",
+                fill=_THEME_BADGE_CLOSED_BG,
+                outline=_THEME_BADGE_CLOSED_BORDER,
+                text_color=_THEME_BADGE_CLOSED_TEXT,
             )
         else:
             _draw_pill(
@@ -677,21 +743,31 @@ def render_polymarket_card_image(
                 badge_y,
                 card["status_text"],
                 font_badge,
-                fill="#123026",
-                outline="#1e5c42",
-                text_color="#4ade80",
+                fill=_THEME_BADGE_ACTIVE_BG,
+                outline=_THEME_BADGE_ACTIVE_BORDER,
+                text_color=_THEME_BADGE_ACTIVE_TEXT,
             )
 
         # Title & subtitle
         cur_y = c_top + card_pad_y
         text_x = pad_x + card_pad_x
         for t_line in card["title_lines"]:
-            draw.text((text_x, cur_y), t_line, font=font_title, fill="#f1f5f9")
+            draw.text(
+                (text_x, cur_y),
+                t_line,
+                font=font_title,
+                fill=_THEME_TEXT_PRIMARY,
+            )
             cur_y += title_line_h
 
         cur_y = c_top + card_pad_y + card["title_block_h"]
         for s_line in card["subtitle_lines"]:
-            draw.text((text_x, cur_y), s_line, font=font_subtitle, fill="#64748b")
+            draw.text(
+                (text_x, cur_y),
+                s_line,
+                font=font_subtitle,
+                fill=_THEME_TEXT_MUTED,
+            )
             cur_y += subtitle_line_h
 
         cur_y = (
@@ -736,7 +812,12 @@ def render_polymarket_card_image(
                 )
 
                 for l_line in o_layout["label_lines"]:
-                    draw.text((text_x, cur_y), l_line, font=font_label, fill="#cbd5e1")
+                    draw.text(
+                        (text_x, cur_y),
+                        l_line,
+                        font=font_label,
+                        fill=_THEME_TEXT_LABEL,
+                    )
                     cur_y += label_line_h
 
                 bar_top = cur_y + 3
@@ -745,7 +826,7 @@ def render_polymarket_card_image(
                 draw.rounded_rectangle(
                     (bar_left, bar_top, bar_right, bar_top + bar_h),
                     radius=4,
-                    fill="#1e293b",
+                    fill=_THEME_BAR_TRACK,
                 )
                 if pct > 0:
                     fill_w = max(
@@ -768,16 +849,19 @@ def render_polymarket_card_image(
     right_note = "概率趋势 · 按成交量排序" if any_chart else "实时隐含概率"
     rn_w, _ = _text_size(draw, right_note, font_footer)
     draw.text(
-        (width - pad_x - rn_w, footer_y), right_note, font=font_footer, fill="#64748b"
+        (width - pad_x - rn_w, footer_y),
+        right_note,
+        font=font_footer,
+        fill=_THEME_TEXT_MUTED,
     )
     if not translated:
         draw.text(
             (pad_x, footer_y + 18),
             "提示：配置 LLM Provider 后可自动中译英检索并翻译内容",
             font=font_footer,
-            fill="#94a3b8",
+            fill=_THEME_TEXT_SUBTLE,
         )
 
     buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=78, optimize=True, subsampling=2)
+    img.save(buf, format="JPEG", quality=74, optimize=True, subsampling=1)
     return buf.getvalue()
